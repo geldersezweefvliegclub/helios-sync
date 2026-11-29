@@ -11,6 +11,7 @@ export interface GoogleAccountGegevens {
   voornaam: string;
   achternaam: string;
   herstelEmail?: string;       // privé e-mailadres van het lid
+  herstelTelefoon?: string;    // mobiel nummer van het lid in E.164 notatie, bv. +31612345678
   externId?: string;           // database ID van het lid in Helios, opgeslagen als externalId (type 'organization')
 }
 
@@ -80,6 +81,7 @@ export class GoogleAccountService {
       changePasswordAtNextLogin: true,
       orgUnitPath: this.configService.get<string>('GOOGLE_ORG_UNIT') || '/',
       recoveryEmail: gegevens.herstelEmail || undefined,
+      recoveryPhone: gegevens.herstelTelefoon || undefined,
       externalIds: externalIds(gegevens.externId),
     };
 
@@ -104,6 +106,9 @@ export class GoogleAccountService {
     }
     if (gegevens.herstelEmail !== undefined) {
       requestBody.recoveryEmail = gegevens.herstelEmail;
+    }
+    if (gegevens.herstelTelefoon !== undefined) {
+      requestBody.recoveryPhone = gegevens.herstelTelefoon;
     }
     if (gegevens.externId !== undefined) {
       requestBody.externalIds = externalIds(gegevens.externId);

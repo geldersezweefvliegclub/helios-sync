@@ -503,8 +503,41 @@ export class GoogleWorker
          voornaam: lid.VOORNAAM?.trim() || lid.NAAM,
          achternaam: achternaam || lid.NAAM,     // Google vereist een niet-lege achternaam
          herstelEmail: lid.EMAIL?.trim() || undefined,
+         herstelTelefoon: this.telefoonNaarE164(lid),
          externId: String(lid.ID),
       };
+   }
+
+   /**
+    * Zet het mobiele nummer van een lid om naar E.164 notatie (+31612345678), zoals Google dat
+    * eist voor recoveryPhone. Nederlandse nummers zonder landcode krijgen +31.
+    * Geeft undefined als er geen nummer is of het niet om te zetten is.
+    */
+   private telefoonNaarE164(lid: LidRecord): string | undefined
+   {
+      const invoer = lid.MOBIEL?.trim();
+      if (!invoer) return undefined;
+
+      // Alleen cijfers en een eventuele + aan het begin overhouden
+      let nummer = invoer.replace(/(?!^\+)[^\d]/g, '');
+
+      if (nummer.startsWith('00'))
+      {
+         nummer = '+' + nummer.slice(2);          // 0031612345678 → +31612345678
+      }
+      else if (/^0\d{9}$/.test(nummer))
+      {
+         nummer = '+31' + nummer.slice(1);        // 0612345678 → +31612345678
+      }
+
+      nummer = nummer.replace(/^\+310/, '+31');    // +31 (0)6 12345678 → +31612345678
+
+      if (!/^\+[1-9]\d{7,14}$/.test(nummer))
+      {
+         this.logger.warn(`Mobiel nummer '${invoer}' van ${lid.NAAM} (${lid.ID}) is niet om te zetten naar internationale notatie, niet naar Google gestuurd`);
+         return undefined;
+      }
+      return nummer;
    }
 
    /**
@@ -530,6 +563,10 @@ export class GoogleWorker
       if ((account.recoveryEmail ?? '').toLowerCase() !== (gewenst.herstelEmail ?? '').toLowerCase())
       {
          wijzigingen.herstelEmail = gewenst.herstelEmail ?? '';
+      }
+      if ((account.recoveryPhone ?? '') !== (gewenst.herstelTelefoon ?? ''))
+      {
+         wijzigingen.herstelTelefoon = gewenst.herstelTelefoon ?? '';
       }
       if (externId(account) !== gewenst.externId)
       {
