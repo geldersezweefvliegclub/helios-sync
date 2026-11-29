@@ -11,6 +11,18 @@ export interface GoogleAccountGegevens {
   voornaam: string;
   achternaam: string;
   herstelEmail?: string;       // privé e-mailadres van het lid
+  externId?: string;           // database ID van het lid in Helios, opgeslagen als externalId (type 'organization')
+}
+
+/** Zet een extern ID om naar de externalIds van een Google account */
+function externalIds(externId: string | undefined): admin_directory_v1.Schema$UserExternalId[] {
+  return externId ? [{ type: 'organization', value: externId }] : [];
+}
+
+/** Het externe ID (type 'organization') van een Google account, of undefined */
+export function externId(account: GoogleAccount): string | undefined {
+  const ids = (account.externalIds ?? []) as admin_directory_v1.Schema$UserExternalId[];
+  return ids.find((id) => id.type === 'organization')?.value ?? undefined;
 }
 
 /**
@@ -68,6 +80,7 @@ export class GoogleAccountService {
       changePasswordAtNextLogin: true,
       orgUnitPath: this.configService.get<string>('GOOGLE_ORG_UNIT') || '/',
       recoveryEmail: gegevens.herstelEmail || undefined,
+      externalIds: externalIds(gegevens.externId),
     };
 
     this.logger.log(`Aanmaken Google account ${email}`);
@@ -92,6 +105,9 @@ export class GoogleAccountService {
     if (gegevens.herstelEmail !== undefined) {
       requestBody.recoveryEmail = gegevens.herstelEmail;
     }
+    if (gegevens.externId !== undefined) {
+      requestBody.externalIds = externalIds(gegevens.externId);
+    }
     if (gegevens.geblokkeerd !== undefined) {
       requestBody.suspended = gegevens.geblokkeerd;
     }
@@ -99,6 +115,28 @@ export class GoogleAccountService {
     this.logger.log(`Wijzigen Google account ${email} — velden: ${Object.keys(requestBody).join(', ')}`);
     const res = await this.getDirectoryApi().users.update({ userKey: email, requestBody });
     return res.data;
+  }
+
+  /** Alle accounts in GOOGLE_DOMAIN met een extern ID (Helios database ID) */
+  async getAccountsMetExternId(): Promise<GoogleAccount[]> {
+    const domein = this.configService.getOrThrow<string>('GOOGLE_DOMAIN');
+    const accounts: GoogleAccount[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      const res = await this.getDirectoryApi().users.list({
+        domain: domein,
+        maxResults: 500,
+        pageToken,
+        fields: 'nextPageToken,users(primaryEmail,externalIds,isAdmin,isDelegatedAdmin)',
+      });
+      for (const u of res.data.users ?? []) {
+        if (externId(u)) accounts.push(u);
+      }
+      pageToken = res.data.nextPageToken ?? undefined;
+    } while (pageToken);
+
+    return accounts;
   }
 
   /** Verwijdert het account. Google bewaart het nog 20 dagen; daarna is het definitief weg. */

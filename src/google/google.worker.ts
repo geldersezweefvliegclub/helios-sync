@@ -4,7 +4,7 @@ import {Cron} from '@nestjs/schedule';
 import {HeliosMqttEvent, MQTT_LEDEN} from '../mqtt/mqtt.events';
 import {LidRecord} from '../helios/helios.leden';
 import {ErrorMailService} from '../common/error-mail.service';
-import {GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
+import {externId, GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
 import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP} from './google.lidtypes';
 import {HeliosLidTypes} from '../helios/helios.types';
 import {TOEVOEGEN, AANPASSEN, VERWIJDERD, HERSTEL, ELIMINEER} from '../mqtt/mqtt.types';
@@ -208,6 +208,17 @@ export class GoogleWorker
 
       try
       {
+         // zorg dat accounts van leden die in Helios verwijderd zijn (of niet meer bestaan) verwijderd worden
+         await this.ruimVerwijderdeLedenOp(actief);
+      }
+      catch (err)
+      {
+         this.logger.error(`Opruimen accounts van verwijderde leden mislukt: ${err}`);
+         await this.errorMailService.sendSyncError('Google bulk sync: opruimen accounts van verwijderde leden mislukt', err);
+      }
+
+      try
+      {
          // zorg dat accounts die bij geen enkel actief lid horen verwijderd worden (bv. lid definitief verwijderd terwijl helios-sync niet draaide)
          await this.ruimWeesAccountsOp(actief);
       }
@@ -294,6 +305,62 @@ export class GoogleWorker
          {
             this.logger.error(`Verwijderen weesaccount ${email} mislukt: ${err}`);
             await this.errorMailService.sendSyncError(`Google bulk sync: verwijderen weesaccount ${email} mislukt`, err);
+         }
+      }
+   }
+
+   /**
+    * Verwijdert accounts met een extern ID (Helios database ID) waarvan het lid niet meer als
+    * actief lid in Helios bestaat: verwijderd, of definitief uit de database gehaald.
+    *
+    * Draait na de bulk sync, zodat het externe ID van alle accounts van actieve leden al klopt
+    * (bv. als een GMAIL van een verwijderd lid opnieuw is uitgegeven aan een ander lid).
+    *
+    * Veiligheid: Workspace beheerders worden nooit verwijderd, en bij een lege ledenlijst of meer
+    * dan MAX_WEES_ACCOUNTS te verwijderen accounts wordt niets verwijderd.
+    */
+   private async ruimVerwijderdeLedenOp(actief: LidRecord[]): Promise<void>
+   {
+      if (actief.length === 0)
+      {
+         this.logger.warn('Geen actieve leden uit Helios ontvangen, opruimen accounts van verwijderde leden overgeslagen');
+         return;
+      }
+
+      const actieveIds = new Set(actief.filter((l) => !l.VERWIJDERD).map((l) => String(l.ID)));
+      const accounts = await this.accountService.getAccountsMetExternId();
+      const teVerwijderen = accounts.filter((a) => !actieveIds.has(externId(a)!));
+
+      this.logger.log(`Accounts van verwijderde leden: ${teVerwijderen.length} gevonden (${accounts.length} accounts met extern ID)`);
+      if (teVerwijderen.length === 0) return;
+
+      if (teVerwijderen.length > MAX_WEES_ACCOUNTS)
+      {
+         const melding = `${teVerwijderen.length} accounts van verwijderde leden gevonden, meer dan het maximum van ${MAX_WEES_ACCOUNTS}. ` +
+            `Er is niets verwijderd. Controleer handmatig:\n` +
+            teVerwijderen.map((a) => `${a.primaryEmail} (lid ID ${externId(a)})`).join('\n');
+         this.logger.warn(melding);
+         await this.errorMailService.sendSyncError('Google bulk sync: te veel accounts van verwijderde leden, niets verwijderd', melding);
+         return;
+      }
+
+      for (const account of teVerwijderen)
+      {
+         const email = account.primaryEmail!;
+         if (account.isAdmin || account.isDelegatedAdmin)
+         {
+            this.logger.warn(`Account ${email} (lid ID ${externId(account)}) is Workspace beheerder, niet verwijderd`);
+            continue;
+         }
+         try
+         {
+            this.logger.log(`Account ${email} hoort bij lid ID ${externId(account)} dat niet meer actief is in Helios`);
+            await this.accountService.verwijderGoogleAccount(email.split('@')[0]);
+         }
+         catch (err)
+         {
+            this.logger.error(`Verwijderen account ${email} mislukt: ${err}`);
+            await this.errorMailService.sendSyncError(`Google bulk sync: verwijderen account ${email} mislukt`, err);
          }
       }
    }
@@ -436,6 +503,7 @@ export class GoogleWorker
          voornaam: lid.VOORNAAM?.trim() || lid.NAAM,
          achternaam: achternaam || lid.NAAM,     // Google vereist een niet-lege achternaam
          herstelEmail: lid.EMAIL?.trim() || undefined,
+         externId: String(lid.ID),
       };
    }
 
@@ -462,6 +530,10 @@ export class GoogleWorker
       if ((account.recoveryEmail ?? '').toLowerCase() !== (gewenst.herstelEmail ?? '').toLowerCase())
       {
          wijzigingen.herstelEmail = gewenst.herstelEmail ?? '';
+      }
+      if (externId(account) !== gewenst.externId)
+      {
+         wijzigingen.externId = gewenst.externId;
       }
       // Een lid met recht op een account hoort niet geblokkeerd te zijn
       if (account.suspended)
