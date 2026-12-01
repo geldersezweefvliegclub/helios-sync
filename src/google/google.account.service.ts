@@ -20,6 +20,15 @@ function externalIds(externId: string | undefined): admin_directory_v1.Schema$Us
   return externId ? [{ type: 'organization', value: externId }] : [];
 }
 
+/** customType van het externalId waarin de AVATAR url staat waarvan de huidige profielfoto komt */
+export const AVATAR_MARKER = 'helios-avatar';
+
+/** De AVATAR url waarvan helios-sync de profielfoto gezet heeft, of undefined (geen of zelf gekozen foto) */
+export function avatarMarker(account: GoogleAccount): string | undefined {
+  const ids = (account.externalIds ?? []) as admin_directory_v1.Schema$UserExternalId[];
+  return ids.find((id) => id.type === 'custom' && id.customType === AVATAR_MARKER)?.value ?? undefined;
+}
+
 /** Het externe ID (type 'organization') van een Google account, of undefined */
 export function externId(account: GoogleAccount): string | undefined {
   const ids = (account.externalIds ?? []) as admin_directory_v1.Schema$UserExternalId[];
@@ -111,6 +120,7 @@ export class GoogleAccountService {
       requestBody.recoveryPhone = gegevens.herstelTelefoon;
     }
     if (gegevens.externId !== undefined) {
+      // een nieuw extern ID betekent een ander lid: de avatar marker vervalt, de foto wordt opnieuw bepaald
       requestBody.externalIds = externalIds(gegevens.externId);
     }
     if (gegevens.geblokkeerd !== undefined) {
@@ -120,6 +130,41 @@ export class GoogleAccountService {
     this.logger.log(`Wijzigen Google account ${email} — velden: ${Object.keys(requestBody).join(', ')}`);
     const res = await this.getDirectoryApi().users.update({ userKey: email, requestBody });
     return res.data;
+  }
+
+  /**
+   * Zet de profielfoto van het account. Google accepteert JPEG, PNG, GIF en BMP en verwacht de
+   * afbeelding als web-safe base64.
+   */
+  async zetFoto(gebruikersnaam: string, afbeelding: Buffer, mimeType: string): Promise<void> {
+    const email = this.emailAdres(gebruikersnaam);
+    this.logger.log(`Profielfoto zetten voor ${email} (${mimeType}, ${afbeelding.length} bytes)`);
+    const photoData = afbeelding.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+    await this.getDirectoryApi().users.photos.update({ userKey: email, requestBody: { photoData, mimeType } });
+  }
+
+  /** Verwijdert de profielfoto van het account. Had het geen foto, dan gebeurt er niets. */
+  async verwijderFoto(gebruikersnaam: string): Promise<void> {
+    const email = this.emailAdres(gebruikersnaam);
+    this.logger.log(`Profielfoto verwijderen voor ${email}`);
+    try {
+      await this.getDirectoryApi().users.photos.delete({ userKey: email });
+    } catch (err: any) {
+      if ((err?.code ?? err?.response?.status) === 404) return;
+      throw err;
+    }
+  }
+
+  /**
+   * Legt vast van welke AVATAR url de profielfoto komt (of wist dat), zonder de andere externalIds
+   * (bv. het extern ID van het lid) aan te raken.
+   */
+  async zetAvatarMarker(gebruikersnaam: string, account: GoogleAccount, avatarUrl: string | undefined): Promise<void> {
+    const email = this.emailAdres(gebruikersnaam);
+    const ids = ((account.externalIds ?? []) as admin_directory_v1.Schema$UserExternalId[])
+      .filter((id) => !(id.type === 'custom' && id.customType === AVATAR_MARKER));
+    if (avatarUrl) ids.push({ type: 'custom', customType: AVATAR_MARKER, value: avatarUrl });
+    await this.getDirectoryApi().users.update({ userKey: email, requestBody: { externalIds: ids } });
   }
 
   /** Alle accounts in GOOGLE_DOMAIN met een extern ID (Helios database ID) */

@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { ApiService, HELIOS_CREDENTIAL_FILE } from './api.service';
 
@@ -7,11 +6,12 @@ interface HeliosConfig {
   url: string;
   username: string;
   password: string;
-  token?: string;
 }
 
-interface BearerToken {
-  TOKEN: string;
+/** Response van Helios.js Login/Login */
+interface LoginResponse {
+  Authentication: { AccessToken: string; ExpiresInMs: number };
+  Refresh: { AccessToken: string; ExpiresInMs: number };
 }
 
 @Injectable()
@@ -34,13 +34,12 @@ export class LoginService {
       Authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`,
     });
 
-    const params: Record<string, string> = {};
-    if (config.token) {
-      params.token = createHash('sha1').update(config.token + config.password, 'utf8').digest('hex');
+    // Helios.js: lokaal inloggen (Basic auth), het systeem account mag niet met Google hoeven inloggen
+    const login = await this.api.get<LoginResponse>('Login/Login', undefined, headers);
+    if (!login?.Authentication?.AccessToken) {
+      throw new Error('Helios Login/Login gaf geen access token, is url een Helios.js api?');
     }
-
-    const login = await this.api.get<BearerToken>('Login/Login', params, headers);
-    this.api.setBearerToken(login.TOKEN);
+    this.api.setBearerToken(login.Authentication.AccessToken);
     this.logger.verbose('Ingelogd bij Helios');
   }
 }

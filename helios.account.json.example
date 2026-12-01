@@ -1,6 +1,5 @@
 {
-  "url": "https://your-helios-host.example.com/",
+  "url": "https://<helios.js api>/",
   "username": "helios-user",
-  "password": "helios-password",
-  "token": "optional-bypass-token"
+  "password": "helios-password"
 }

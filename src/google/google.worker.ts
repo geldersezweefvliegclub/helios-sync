@@ -4,7 +4,7 @@ import {Cron} from '@nestjs/schedule';
 import {HeliosMqttEvent, MQTT_LEDEN} from '../mqtt/mqtt.events';
 import {LidRecord} from '../helios/helios.leden';
 import {ErrorMailService} from '../common/error-mail.service';
-import {externId, GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
+import {avatarMarker, externId, GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
 import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP} from './google.lidtypes';
 import {HeliosLidTypes} from '../helios/helios.types';
 import {TOEVOEGEN, AANPASSEN, VERWIJDERD, HERSTEL, ELIMINEER} from '../mqtt/mqtt.types';
@@ -18,13 +18,20 @@ const CRON_TIMEZONE   = process.env.CRON_TIMEZONE || 'Europe/Amsterdam';
 // Beschermt tegen een lege of onvolledige ledenlijst uit Helios die anders alle accounts zou wissen.
 const MAX_WEES_ACCOUNTS = Number(process.env.GOOGLE_MAX_WEES_ACCOUNTS ?? 10);
 
+// Grotere avatars worden niet naar Google gestuurd (Pegasus verkleint foto's al bij het uploaden)
+const MAX_FOTO_BYTES = 5 * 1024 * 1024;
+const FOTO_MIME_TYPES: Record<string, string> = {
+   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jpe': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.bmp': 'image/bmp',
+};
+
 /**
  * Houdt Google Workspace accounts in sync met de ledenadministratie in Helios.
  *
  * Luistert naar MQTT events op de leden tabel en zorgt per lid dat:
  *  - leden met recht op een account, ook echt een account hebben,
  *  - naam en herstel e-mailadres overeenkomen met Helios,
- *  - het account in de juiste beheerde groep zit (lid / donateur),
+ *  - het account in de juiste beheerde groep zit,
+ *  - de profielfoto overeenkomt met de avatar (AVATAR) in Helios,
  *  - het account verwijderd wordt zodra het lid zijn lidmaatschap heeft beëindigd.
  *
  * De gebruikersnaam van het Google account komt uit het GMAIL veld van het lid.
@@ -258,6 +265,14 @@ export class GoogleWorker
          }
       }
 
+      // Zonder één enkele gebruikersnaam is elk account een wees. Dat gebeurt als de Helios api geen GMAIL
+      // teruggeeft (de php backend kent het veld niet), dan liever niets doen dan alles verwijderen.
+      if (gewenst.size === 0)
+      {
+         this.logger.warn('Geen enkel actief lid met GMAIL uit Helios ontvangen, opruimen weesaccounts overgeslagen');
+         return;
+      }
+
       // Alle gebruikers in de beheerde groepen verzamelen
       const domein = '@' + this.accountService.emailAdres('x').split('@')[1];
       const inGroepen = new Set<string>();
@@ -311,7 +326,8 @@ export class GoogleWorker
 
    /**
     * Verwijdert accounts met een extern ID (Helios database ID) waarvan het lid niet meer als
-    * actief lid in Helios bestaat: verwijderd, of definitief uit de database gehaald.
+    * actief lid in Helios bestaat (verwijderd, of definitief uit de database gehaald), of waarvan
+    * het lid een lidtype zonder recht op een account heeft (bv. donateur).
     *
     * Draait na de bulk sync, zodat het externe ID van alle accounts van actieve leden al klopt
     * (bv. als een GMAIL van een verwijderd lid opnieuw is uitgegeven aan een ander lid).
@@ -327,16 +343,23 @@ export class GoogleWorker
          return;
       }
 
-      const actieveIds = new Set(actief.filter((l) => !l.VERWIJDERD).map((l) => String(l.ID)));
+      // Een account hoort weg als het lid niet meer actief is, of als het lid wel actief is maar een
+      // lidtype heeft zonder recht op een account (bv. donateur). Dat laatste kan syncLid niet zien
+      // als het lid geen GMAIL heeft: het account is dan alleen via het extern ID aan het lid gekoppeld.
+      const actiefPerId = new Map(actief.filter((l) => !l.VERWIJDERD).map((l) => [String(l.ID), l]));
       const accounts = await this.accountService.getAccountsMetExternId();
-      const teVerwijderen = accounts.filter((a) => !actieveIds.has(externId(a)!));
+      const teVerwijderen = accounts.filter((a) =>
+      {
+         const lid = actiefPerId.get(externId(a)!);
+         return !lid || !GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes];
+      });
 
-      this.logger.log(`Accounts van verwijderde leden: ${teVerwijderen.length} gevonden (${accounts.length} accounts met extern ID)`);
+      this.logger.log(`Accounts van verwijderde leden of leden zonder recht: ${teVerwijderen.length} gevonden (${accounts.length} accounts met extern ID)`);
       if (teVerwijderen.length === 0) return;
 
       if (teVerwijderen.length > MAX_WEES_ACCOUNTS)
       {
-         const melding = `${teVerwijderen.length} accounts van verwijderde leden gevonden, meer dan het maximum van ${MAX_WEES_ACCOUNTS}. ` +
+         const melding = `${teVerwijderen.length} accounts van verwijderde leden of leden zonder recht gevonden, meer dan het maximum van ${MAX_WEES_ACCOUNTS}. ` +
             `Er is niets verwijderd. Controleer handmatig:\n` +
             teVerwijderen.map((a) => `${a.primaryEmail} (lid ID ${externId(a)})`).join('\n');
          this.logger.warn(melding);
@@ -354,7 +377,7 @@ export class GoogleWorker
          }
          try
          {
-            this.logger.log(`Account ${email} hoort bij lid ID ${externId(account)} dat niet meer actief is in Helios`);
+            this.logger.log(`Account ${email} hoort bij lid ID ${externId(account)} dat niet actief is of geen recht heeft op een account`);
             await this.accountService.verwijderGoogleAccount(email.split('@')[0]);
          }
          catch (err)
@@ -445,9 +468,10 @@ export class GoogleWorker
       // Wel recht → account aanmaken, of alleen de afwijkende velden bijwerken
       const gewenst = this.bouwGegevens(lid, nieuweNaam!);
 
+      const nieuwAccount = !account;
       if (!account)
       {
-         await this.accountService.maakGoogleAccount(gewenst);
+         account = await this.accountService.maakGoogleAccount(gewenst);
       }
       else
       {
@@ -458,13 +482,82 @@ export class GoogleWorker
          }
          else
          {
-            await this.accountService.wijzigGoogleAccount(gebruikersnaam, wijzigingen);
+            // het gewijzigde account teruggeven: bij een nieuw extern ID is de avatar marker weg
+            account = await this.accountService.wijzigGoogleAccount(gebruikersnaam, wijzigingen);
          }
       }
 
       // Na een eventuele hernoeming staat het account onder de nieuwe naam.
       // Bij een nieuw account hoeven de huidige groepen niet opgevraagd te worden.
-      await this.syncGroepen(nieuweNaam!, groep!, !account);
+      await this.syncGroepen(nieuweNaam!, groep!, nieuwAccount);
+      await this.syncFoto(nieuweNaam!, account, lid);
+   }
+
+   /**
+    * Zet de profielfoto van het account gelijk aan de avatar in Helios (AVATAR).
+    *
+    * Welke avatar er op Google staat, houden we bij in een externalId (avatarMarker): AVATAR bevat een
+    * tijdstempel in de bestandsnaam, dus een nieuwe foto geeft een nieuwe url. Alleen bij een andere url
+    * wordt de foto opnieuw geüpload.
+    *  - avatar in Helios, andere (of geen) marker → foto uploaden, marker bijwerken
+    *  - geen avatar (of PRIVACY: dan geeft Helios geen AVATAR), wel een marker → foto verwijderen
+    *  - geen avatar en geen marker → niets doen, een foto die het lid zelf in Google gezet heeft blijft staan
+    *
+    * Een mislukte foto mag de sync van het account niet laten falen: alleen een waarschuwing, de marker
+    * blijft ongewijzigd, zodat de volgende sync het opnieuw probeert.
+    */
+   private async syncFoto(gebruikersnaam: string, account: GoogleAccount, lid: LidRecord): Promise<void>
+   {
+      const gewenst = lid.AVATAR?.trim() || undefined;
+      const huidig = avatarMarker(account);
+      if (gewenst === huidig) return;
+
+      try
+      {
+         if (gewenst)
+         {
+            const foto = await this.downloadAvatar(gewenst, lid);
+            if (!foto) return;
+            await this.accountService.zetFoto(gebruikersnaam, foto.data, foto.mimeType);
+         }
+         else
+         {
+            await this.accountService.verwijderFoto(gebruikersnaam);
+         }
+         await this.accountService.zetAvatarMarker(gebruikersnaam, account, gewenst);
+      }
+      catch (err)
+      {
+         this.logger.warn(`Profielfoto van ${lid.NAAM} (${lid.ID}) niet bijgewerkt: ${err}`);
+      }
+   }
+
+   /** Haalt de avatar op, of null (met een waarschuwing) als dat niet lukt of het geen bruikbare afbeelding is */
+   private async downloadAvatar(url: string, lid: LidRecord): Promise<{ data: Buffer, mimeType: string } | null>
+   {
+      const response = await fetch(url, {signal: AbortSignal.timeout(15000)});
+      if (!response.ok)
+      {
+         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) niet op te halen: HTTP ${response.status}`);
+         return null;
+      }
+
+      const extensie = (url.match(/\.[a-z]+$/i)?.[0] ?? '').toLowerCase();
+      const header = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      const mimeType = Object.values(FOTO_MIME_TYPES).includes(header ?? '') ? header! : FOTO_MIME_TYPES[extensie];
+      if (!mimeType)
+      {
+         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) is geen JPEG, PNG, GIF of BMP (${header})`);
+         return null;
+      }
+
+      const data = Buffer.from(await response.arrayBuffer());
+      if (data.length === 0 || data.length > MAX_FOTO_BYTES)
+      {
+         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) heeft een onbruikbare grootte (${data.length} bytes)`);
+         return null;
+      }
+      return {data, mimeType};
    }
 
    /**
