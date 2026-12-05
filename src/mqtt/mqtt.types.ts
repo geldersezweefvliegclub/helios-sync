@@ -23,4 +23,5 @@ export interface RawHeliosMqttData {
    data?: Record<string, unknown>;
    resultaat?: Record<string, unknown>[];
    record_id?: number;
+   record_guid?: string | null;   // de GUID van het record, om het op te vragen bij Helios.js (GetObject?GUID=)
 }

@@ -66,7 +66,7 @@ export class GlidernetWorker {
 
       try {
         this.logger.log(`Update FLARMCODE voor ${vliegtuig.REGISTRATIE}: ${vliegtuig.FLARMCODE ?? '(leeg)'} → ${newFlarmcode}`);
-        await this.vliegtuigenService.saveFlarmcode(vliegtuig.ID, newFlarmcode);
+        await this.vliegtuigenService.saveFlarmcode(vliegtuig.GUID, newFlarmcode);
         updated++;
       } catch (err) {
         this.logger.error(`Opslaan FLARMCODE mislukt voor ${vliegtuig.REGISTRATIE}: ${err}`);

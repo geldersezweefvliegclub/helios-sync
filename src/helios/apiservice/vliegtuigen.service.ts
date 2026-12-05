@@ -11,7 +11,8 @@ export class VliegtuigenService {
     return data.dataset ?? [];
   }
 
-  async saveFlarmcode(id: number, flarmcode: string): Promise<void> {
-    await this.api.put('Vliegtuigen/SaveObject', { ID: id, FLARMCODE: flarmcode });
+  // Helios.js wijst het vliegtuig aan met de GUID (een geraden ID werkt niet)
+  async saveFlarmcode(guid: string, flarmcode: string): Promise<void> {
+    await this.api.put('Vliegtuigen/SaveObject', { GUID: guid, FLARMCODE: flarmcode });
   }
 }
