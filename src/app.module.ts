@@ -16,8 +16,8 @@ import { GlidernetModule } from './glidernet/glidernet.module';
       isGlobal: true,
       validationSchema: Joi.object({
         // MQTT
-        MQTT_BROKER_URL: Joi.string().required(),
-        MQTT_TOPIC: Joi.string().default('helios/sync'),
+        MQTT_BROKER_URL: Joi.string().optional().allow(''),   // leeg = MQTT uit
+        MQTT_TOPIC: Joi.string().empty('').default('gezc/helios'),   // leeg = gezc/helios
         MQTT_USERNAME: Joi.string().optional().allow(''),
         MQTT_PASSWORD: Joi.string().optional().allow(''),
 
