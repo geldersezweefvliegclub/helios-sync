@@ -1,4 +1,4 @@
-import { HeliosMqttType } from './mqtt.types';
+import { FactuurBericht, HeliosMqttType } from './mqtt.types';
 
 export const MQTT_STARTLIJST  = 'mqtt.startlijst';
 export const MQTT_LEDEN       = 'mqtt.leden';
@@ -17,3 +17,13 @@ export class HeliosMqttEvent {
 
 // verstuurd door MqttService na iedere geslaagde (her)verbinding met de broker
 export const MQTT_VERBONDEN = 'mqtt.verbonden';
+
+// factuur_upload van Helios.js op <MQTT_TOPIC>/factuur
+export const MQTT_FACTUUR = 'mqtt.factuur';
+
+export class HeliosFactuurEvent {
+  constructor(
+     public readonly table: string,             // oper_facturen (contributie) of oper_transacties (DDWV)
+     public readonly bericht: FactuurBericht,
+  ) {}
+}

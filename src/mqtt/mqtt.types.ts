@@ -11,11 +11,36 @@ export type HeliosMqttType =
    | typeof HERSTEL
    | typeof ELIMINEER;
 
-export interface RawMqttMessage {
-   type: HeliosMqttType;
+export interface RawMqttMessage<T = RawHeliosMqttData> {
+   type: string;        // HeliosMqttType op gezc/helios, FACTUUR_UPLOAD op gezc/helios/factuur
    table: string;
-   data: RawHeliosMqttData;
+   data: T;
    timestamp: string;
+}
+
+// type van het bericht dat FacturenService in Helios.js op <MQTT_TOPIC>/factuur (gezc/helios/factuur) publiceert
+export const FACTUUR_UPLOAD = 'factuur_upload';
+
+// data van factuur_upload, gelijk aan FactuurBericht in Helios.js (src/modules/facturen/FactuurBericht.ts)
+export interface FactuurBericht {
+   FACTUUR_ID: number | null;    // null bij een DDWV factuur uit transacties
+   FACTUUR_GUID: string | null;  // oper_facturen record, voor het opslaan van FACTUUR_NUMMER; null bij DDWV
+   LID_ID: number;
+   LIDNR: string | null;
+   NAAM: string | null;
+   JAAR: number | null;          // null bij een DDWV factuur
+   DATUM: string;                // YYYY-MM-DD
+   OMSCHRIJVING: string | null;
+   REGELS: FactuurRegel[];
+}
+
+export interface FactuurRegel {
+   TRANSACTIE_ID: number | null; // oper_transacties record, null bij een contributiefactuur
+   TRANSACTIE_GUID: string | null; // oper_transacties record, voor het opslaan van EXT_REF; null bij contributie
+   CODE: string | null;
+   OMSCHRIJVING: string | null;
+   AANTAL: number;
+   BEDRAG_PER_EENHEID: number;
 }
 
 export interface RawHeliosMqttData {

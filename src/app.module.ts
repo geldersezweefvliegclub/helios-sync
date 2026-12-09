@@ -22,7 +22,9 @@ import { GlidernetModule } from './glidernet/glidernet.module';
         MQTT_PASSWORD: Joi.string().optional().allow(''),
 
         // Helios API
-        HELIOS_CREDENTIAL_FILE: Joi.string().optional(),
+        HELIOS_URL: Joi.string().uri().required(),
+        HELIOS_USERNAME: Joi.string().required(),
+        HELIOS_PASSWORD: Joi.string().required(),
 
         // Google Gmail
         GOOGLE_CREDENTIALS_PATH: Joi.string().required(),
@@ -40,6 +42,10 @@ import { GlidernetModule } from './glidernet/glidernet.module';
         // e-Boekhouden REST API
         EB_BASE_URL: Joi.string().default('https://api.e-boekhouden.nl'),
         EB_ACCESS_TOKEN: Joi.string().optional().allow(''),
+        EB_BETAALTERMIJN: Joi.number().integer().min(0).optional(),
+        EB_SJABLOON_CONTRIBUTIE: Joi.string().optional(),
+        EB_SJABLOON_DDWV: Joi.string().optional(),
+        EB_TEGENREKENING_CONTRIBUTIE: Joi.string().optional(),
         EB_SOURCE: Joi.string().default('helios'),
 
         // Cron schedules

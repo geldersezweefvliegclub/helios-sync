@@ -1,12 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import * as fs from 'node:fs';
-import { ApiService, HELIOS_CREDENTIAL_FILE } from './api.service';
-
-interface HeliosConfig {
-  url: string;
-  username: string;
-  password: string;
-}
+import { ApiService } from './api.service';
 
 /** Response van Helios.js Login/Login */
 interface LoginResponse {
@@ -21,17 +14,15 @@ export class LoginService {
   constructor(private readonly api: ApiService) {}
 
   async login(): Promise<void> {
-    const file = process.env.HELIOS_CREDENTIAL_FILE || HELIOS_CREDENTIAL_FILE;
-    const config = fs.existsSync(file)
-      ? (JSON.parse(fs.readFileSync(file, { encoding: 'utf8' })) as HeliosConfig)
-      : undefined;
-
-    if (!config) {
-      throw new Error(`Helios credential file niet gevonden: ${file}`);
+    // account van deze koppeling (rol Systeem koppeling), HELIOS_USERNAME en HELIOS_PASSWORD in .env
+    const username = process.env.HELIOS_USERNAME;
+    const password = process.env.HELIOS_PASSWORD;
+    if (!username || !password) {
+      throw new Error('HELIOS_USERNAME of HELIOS_PASSWORD niet gezet');
     }
 
     const headers = new Headers({
-      Authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`,
+      Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
     });
 
     // Helios.js: lokaal inloggen (Basic auth), het systeem account mag niet met Google hoeven inloggen

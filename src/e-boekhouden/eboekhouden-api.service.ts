@@ -34,6 +34,56 @@ export interface EbMemberBody {
   freeText1?: string;  // Helios ID
 }
 
+export type EbVatCode = 'HOOG_VERK_21' | 'LAAG_VERK_9' | 'VERL_VERK' | 'GEEN' | string;
+
+export interface EbInvoiceItem {
+  quantity: number;
+  code?: string;
+  description: string;
+  pricePerUnit: number;
+  vatCode: EbVatCode;
+  ledgerId: number;
+  costCenterId?: number | null;
+}
+
+export interface EbInvoiceBody {
+  invoiceNumber?: string;       // leeg = e-Boekhouden kiest het volgende nummer
+  relationId: number;
+  date: string;                 // YYYY-MM-DD
+  termOfPayment: number;        // dagen
+  inExVat?: 'IN' | 'EX';
+  templateId: number;
+  reference?: string;
+  text?: string;
+  items: EbInvoiceItem[];
+}
+
+export interface EbCreatedInvoice {
+  id: number;
+  invoiceNumber: string;
+  inExVat: 'IN' | 'EX';
+}
+
+export interface EbInvoice {
+  id: number;
+  invoiceNumber: string;
+  relationId: number;
+  date: string;
+  reference?: string;
+  text?: string;
+  termOfPayment: number;
+  inExVat: 'IN' | 'EX';
+  templateId: number;
+  emailTemplateId?: number;
+  totalExcl: number;
+  totalAmount: number;
+  vatAmount: number;
+  urlPdfFile?: string;
+  items: EbInvoiceItem[];
+}
+
+interface EbList<T> { items: T[]; count: number }
+
 @Injectable()
 export class EboekhoudenApiService {
   private readonly logger = new Logger(EboekhoudenApiService.name);
@@ -115,6 +165,53 @@ export class EboekhoudenApiService {
 
   async updateMember(id: number, body: EbMemberBody): Promise<void> {
     await this.request<void>('PATCH', `/v1/member/${id}`, body);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Facturen
+  // ---------------------------------------------------------------------------
+
+  async findRelationByCode(code: string): Promise<{ id: number; type: string; code: string } | null> {
+    const result = await this.request<EbList<{ id: number; type: string; code: string }>>(
+      'GET', `/v1/relation?code=${encodeURIComponent(code)}&limit=1`);
+    return result.items[0] ?? null;
+  }
+
+  async findLedgerByCode(code: string): Promise<{ id: number; code: string; description: string } | null> {
+    const result = await this.request<EbList<{ id: number; code: string; description: string }>>(
+      'GET', `/v1/ledger?code=${encodeURIComponent(code)}&limit=1`);
+    return result.items[0] ?? null;
+  }
+
+  async findInvoiceTemplateByName(name: string): Promise<{ id: number; name: string; active: boolean } | null> {
+    const result = await this.request<EbList<{ id: number; name: string; active: boolean }>>(
+      'GET', `/v1/invoicetemplate?name=${encodeURIComponent(name)}&limit=1`);
+    return result.items[0] ?? null;
+  }
+
+  /** Alle facturen van een relatie (lijst zonder regels), paged. */
+  async getInvoicesOfRelation(relationId: number): Promise<{ id: number; invoiceNumber: string; reference?: string }[]> {
+    const PAGE = 2000;
+    const all: { id: number; invoiceNumber: string; reference?: string }[] = [];
+    let offset = 0;
+
+    while (true) {
+      const result = await this.request<EbList<{ id: number; invoiceNumber: string; reference?: string }>>(
+        'GET', `/v1/invoice?relationId=${relationId}&limit=${PAGE}&offset=${offset}`);
+      all.push(...result.items);
+      if (result.items.length < PAGE) break;
+      offset += PAGE;
+    }
+
+    return all;
+  }
+
+  async createInvoice(body: EbInvoiceBody): Promise<EbCreatedInvoice> {
+    return this.request<EbCreatedInvoice>('POST', '/v1/invoice', body);
+  }
+
+  async getInvoice(id: number): Promise<EbInvoice> {
+    return this.request<EbInvoice>('GET', `/v1/invoice/${id}`);
   }
 
   /** Fetch all members, paged. Returns the full list. */

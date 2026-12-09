@@ -1,7 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import * as fs from 'node:fs';
-
-export const HELIOS_CREDENTIAL_FILE = 'helios.account.json';
 
 @Injectable()
 export class ApiService {
@@ -10,16 +7,11 @@ export class ApiService {
   private bearerToken: string | null = null;
 
   constructor() {
-    const file = process.env.HELIOS_CREDENTIAL_FILE || HELIOS_CREDENTIAL_FILE;
-    const helios = fs.existsSync(file)
-      ? (JSON.parse(fs.readFileSync(file, { encoding: 'utf8' })) as { url?: string })
-      : undefined;
-
-    if (!helios?.url) {
-      throw new Error(`Helios credential file niet gevonden of url ontbreekt: ${file}`);
+    // url van de Helios.js api (HELIOS_URL in .env)
+    const url = process.env.HELIOS_URL;
+    if (!url) {
+      throw new Error('HELIOS_URL niet gezet');
     }
-
-    const url = helios.url;
     this.baseUrl = url.endsWith('/') ? url : `${url}/`;
   }
 
