@@ -118,7 +118,7 @@ export class EboekhoudenWorker {
   // slaat het factuurnummer van e-Boekhouden op in Helios: bij contributie in FACTUUR_NUMMER van de factuur, bij DDWV
   // in EXT_REF van iedere transactie op de factuur
   private async factuurNummer2Helios(table: string, bericht: FactuurBericht, factuurNummer: string): Promise<void> {
-    await this.loginService.login();
+    await this.loginService.zorgVoorSessie();
 
     if (table === 'oper_facturen') {
       if (!bericht.FACTUUR_GUID) throw new Error('Factuurbericht heeft geen FACTUUR_GUID (Helios.js te oud?)');
@@ -242,7 +242,7 @@ export class EboekhoudenWorker {
 
     let leden: HeliosLidExtended[];
     try {
-      await this.loginService.login();
+      await this.loginService.zorgVoorSessie();
       const actief = (await this.ledenService.getLeden(false)) as HeliosLidExtended[];
       const verwijderd = (await this.ledenService.getLeden(true)) as HeliosLidExtended[];
 

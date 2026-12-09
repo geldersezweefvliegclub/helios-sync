@@ -37,7 +37,7 @@ export class GlidernetWorker {
 
     let vliegtuigen: Awaited<ReturnType<VliegtuigenService['getVliegtuigen']>>;
     try {
-      await this.loginService.login();
+      await this.loginService.zorgVoorSessie();
       vliegtuigen = await this.vliegtuigenService.getVliegtuigen();
       this.logger.verbose(`${vliegtuigen.length} vliegtuigen opgehaald uit Helios`);
     } catch (err) {

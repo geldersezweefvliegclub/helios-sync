@@ -161,7 +161,7 @@ export class GoogleWorker
       let actief: LidRecord[];
       try
       {
-         await this.loginService.login();
+         await this.loginService.zorgVoorSessie();
          actief = await this.ledenService.getLeden(false);
          const verwijderd = await this.ledenService.getLeden(true);
 
