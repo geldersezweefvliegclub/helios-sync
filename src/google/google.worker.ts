@@ -12,7 +12,7 @@ import {LoginService} from '../helios/apiservice/login.service';
 import {LedenService} from '../helios/apiservice/leden.service';
 
 const CRON_EXPRESSION = process.env.CRON_GOOGLE_BULKSYNC || '5 3 * * *';
-const CRON_TIMEZONE   = process.env.CRON_TIMEZONE || 'Europe/Amsterdam';
+const CRON_TIMEZONE   = process.env.TZ || 'Europe/Amsterdam';
 
 // Vangnet: vindt de opruimronde meer weesaccounts dan dit, dan wordt er niets verwijderd en volgt een mail.
 // Beschermt tegen een lege of onvolledige ledenlijst uit Helios die anders alle accounts zou wissen.

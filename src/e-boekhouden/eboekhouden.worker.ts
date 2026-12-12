@@ -21,7 +21,7 @@ interface HeliosLidExtended extends LidRecord {
 }
 
 const CRON_EXPRESSION = process.env.CRON_EB_BULKSYNC || '0 3 * * *';
-const CRON_TIMEZONE = process.env.CRON_TIMEZONE || 'Europe/Amsterdam';
+const CRON_TIMEZONE = process.env.TZ || 'Europe/Amsterdam';
 
 // directory voor de factuur logfiles (factuur-<jaar>.log), bestaat de directory niet dan wordt er niet gelogd
 const FACTUUR_LOG_DIR = 'eboekhouden.log';

@@ -53,7 +53,7 @@ import { GlidernetModule } from './glidernet/glidernet.module';
         CRON_GOOGLE_BULKSYNC: Joi.string().optional(),
         GOOGLE_MAX_WEES_ACCOUNTS: Joi.number().integer().min(0).optional(),
         CRON_GLIDERNET_BULKSYNC: Joi.string().optional(),
-        CRON_TIMEZONE: Joi.string().optional(),
+        TZ: Joi.string().default('Europe/Amsterdam'),
 
         // Logging
         LOGGER_SERVER_URL: Joi.string().optional(),
