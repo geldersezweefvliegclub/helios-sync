@@ -84,7 +84,6 @@ export class EboekhoudenWorker {
   // MQTT event: factuur_upload van Helios.js (gezc/helios/factuur)
   // ---------------------------------------------------------------------------
 
-  // TODO test: toont het ontvangen factuurbericht op de console, wordt vervangen door de upload naar e-Boekhouden
   @OnEvent(MQTT_FACTUUR, { async: true })
   async onFactuur(event: HeliosFactuurEvent): Promise<void> {
     const tekst = `Factuur ontvangen (${event.table}):\n${JSON.stringify(event.bericht, null, 2)}`;
@@ -148,7 +147,7 @@ export class EboekhoudenWorker {
   }
 
   // maakt de factuur aan in e-Boekhouden en geeft de aangemaakte factuur van e-Boekhouden terug:
-  //  - relatie: de relatiecode in e-Boekhouden is het LIDNR
+  //  - ebLid: de relatiecode in e-Boekhouden is het LIDNR
   //  - oper_facturen (contributie): sjabloon SJABLOON_CONTRIBUTIE, grootboek TEGENREKENING_CONTRIBUTIE, regelcode CODE
   //  - oper_transacties (DDWV): sjabloon SJABLOON_DDWV, grootboek CODE (EXT_REF van het transactietype), regelcode TRANSACTIE_ID
   //  - geen btw, niet per e-mail versturen en niet in de boekhouding plaatsen
@@ -160,12 +159,12 @@ export class EboekhoudenWorker {
     const ddwv = table === 'oper_transacties';
     if (!ddwv && table !== 'oper_facturen') throw new Error(`Onbekende tabel voor factuur: ${table}`);
 
-    const relatie = await this.api.findRelationByCode(bericht.LIDNR);
-    if (!relatie) throw new Error(`Relatie ${bericht.LIDNR} niet gevonden in e-Boekhouden`);
+    const ebLid = await this.api.findMemberByNumber(bericht.LIDNR);
+    if (!ebLid) throw new Error(`Lid ${bericht.LIDNR} niet gevonden in e-Boekhouden`);
 
     // duplicaat check: bestaat er bij deze relatie al een factuur met dezelfde referentie, dan die teruggeven
     const referentie = this.factuurReferentie(ddwv, bericht);
-    const bestaand = (await this.api.getInvoicesOfRelation(relatie.id)).find((f) => f.reference === referentie);
+    const bestaand = (await this.api.getInvoicesOfRelation(ebLid.id)).find((f) => f.reference === referentie);
     if (bestaand) {
       this.logger.warn(`Factuur '${referentie}' bestaat al in e-Boekhouden (${bestaand.invoiceNumber}), niet opnieuw aangemaakt`);
       return this.api.getInvoice(bestaand.id);
@@ -200,7 +199,7 @@ export class EboekhoudenWorker {
     }
 
     const created = await this.api.createInvoice({
-      relationId: relatie.id,
+      relationId: ebLid.id,
       date: bericht.DATUM,
       termOfPayment: BETAALTERMIJN,
       inExVat: 'EX',

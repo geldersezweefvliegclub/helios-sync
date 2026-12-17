@@ -84,6 +84,9 @@ export interface EbInvoice {
 
 interface EbList<T> { items: T[]; count: number }
 
+// wachttijden (ms) voor het opnieuw proberen van een GET als de verbinding wegvalt
+const RETRY_WACHTTIJDEN = [250, 1000];
+
 @Injectable()
 export class EboekhoudenApiService {
   private readonly logger = new Logger(EboekhoudenApiService.name);
@@ -129,7 +132,7 @@ export class EboekhoudenApiService {
     const url = `${this.baseUrl}${path}`;
 
     this.logger.debug(`${method} ${url}`);
-    const response = await fetch(url, {
+    const response = await this.fetchMetRetry(url, {
       method,
       headers: {
         'Authorization': token,
@@ -145,6 +148,22 @@ export class EboekhoudenApiService {
 
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+
+  // e-Boekhouden kan een (keep-alive) verbinding sluiten die fetch net wil hergebruiken: 'other side closed'.
+  // Alleen een GET wordt dan opnieuw geprobeerd; bij een POST of PATCH is niet bekend of die al verwerkt is, en
+  // opnieuw versturen kan een dubbele factuur geven
+  private async fetchMetRetry(url: string, init: RequestInit): Promise<Response> {
+    for (let poging = 0; ; poging++) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        if (init.method !== 'GET' || poging >= RETRY_WACHTTIJDEN.length) throw err;
+        const oorzaak = (err as { cause?: unknown }).cause ?? err;
+        this.logger.warn(`GET ${url} verbinding mislukt (${oorzaak}), opnieuw proberen`);
+        await new Promise((resolve) => setTimeout(resolve, RETRY_WACHTTIJDEN[poging]));
+      }
+    }
   }
 
   async findMemberByNumber(memberNumber: string): Promise<EbMemberSummary | null> {
@@ -173,7 +192,7 @@ export class EboekhoudenApiService {
 
   async findRelationByCode(code: string): Promise<{ id: number; type: string; code: string } | null> {
     const result = await this.request<EbList<{ id: number; type: string; code: string }>>(
-      'GET', `/v1/relation?code=${encodeURIComponent(code)}&limit=1`);
+      'GET', `/v1/relation?id=${encodeURIComponent(code)}&limit=1`);
     return result.items[0] ?? null;
   }
 
