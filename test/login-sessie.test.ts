@@ -7,6 +7,7 @@ import { AddressInfo } from 'node:net';
 import { Logger } from '@nestjs/common';
 import { ApiService } from '../src/helios/apiservice/api.service';
 import { LoginService } from '../src/helios/apiservice/login.service';
+import { gezondheidProbleem } from '../src/mqtt/gezondheid';
 
 Logger.overrideLogger(false);
 
@@ -18,12 +19,19 @@ const nep = {
   geldigeTokens: new Set<string>(),
   geldigeRefresh: new Set<string>(),
   weigerRefresh: false,
+  verloopSec: null as number | null,   // gezet: access tokens zijn een JWT met exp = nu + verloopSec
   verzoeken: [] as string[],
 };
 
+// JWT-vormig token (alleen de exp claim telt voor de koppeling, de handtekening wordt niet gecontroleerd)
+function jwt(id: number, verloopSec: number): string {
+  const deel = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  return `${deel({ alg: 'HS256' })}.${deel({ LidID: id, exp: Math.floor(Date.now() / 1000) + verloopSec })}.handtekening`;
+}
+
 function nieuweTokens(res: ServerResponse): void {
   nep.teller++;
-  const access = `access-${nep.teller}`;
+  const access = nep.verloopSec === null ? `access-${nep.teller}` : jwt(nep.teller, nep.verloopSec);
   const refresh = `refresh-${nep.teller}`;
   nep.geldigeTokens.add(access);
   nep.geldigeRefresh.add(refresh);
@@ -72,7 +80,7 @@ before(async () => {
 after(() => new Promise<void>((r) => server.close(() => r())));
 
 beforeEach(() => {
-  Object.assign(nep, { logins: 0, refreshes: 0, weigerRefresh: false, verzoeken: [] });
+  Object.assign(nep, { logins: 0, refreshes: 0, weigerRefresh: false, verloopSec: null, verzoeken: [] });
   nep.geldigeTokens.clear();
   nep.geldigeRefresh.clear();
   api = new ApiService();
@@ -139,9 +147,32 @@ test('vernieuwSessie logt opnieuw in als vernieuwen geweigerd wordt', async () =
   assert.equal(nep.logins, 2);
 });
 
-test('vernieuwSessie doet niets als er niet ingelogd is', async () => {
-  assert.equal(await login.vernieuwSessie(), false);
-  assert.equal(nep.verzoeken.length, 0);
+test('vernieuwSessie zonder sessie logt in (er is nog geen refresh token)', async () => {
+  assert.equal(await login.vernieuwSessie(), true);
+  assert.equal(nep.logins, 1);
+  assert.equal(nep.refreshes, 0);
+  assert.equal(login.isIngelogd(), true);
+});
+
+test('bewaakSessie logt in zonder sessie en doet niets met een sessie', async () => {
+  await login.bewaakSessie();
+  assert.equal(nep.logins, 1);
+  await login.bewaakSessie();
+  assert.equal(nep.logins, 1);
+  assert.equal(nep.refreshes, 0);
+});
+
+test('opstarten logt in; zonder sessie is de applicatie niet gezond', async () => {
+  login.onApplicationBootstrap();
+  try {
+    assert.equal(gezondheidProbleem(), 'Geen sessie met Helios');   // inloggen loopt nog
+    await login.bewaakSessie();                                        // deelt de lopende login
+    assert.equal(nep.logins, 1);
+    assert.equal(gezondheidProbleem(), null);
+  } finally {
+    login.onApplicationShutdown();
+  }
+  assert.equal(gezondheidProbleem(), null);   // controle na afsluiten verwijderd
 });
 
 test('mislukte login gooit een fout, de volgende job probeert opnieuw', async () => {
@@ -152,4 +183,37 @@ test('mislukte login gooit een fout, de volgende job probeert opnieuw', async ()
   await login.zorgVoorSessie();
   assert.equal(nep.logins, 1);
   assert.equal(login.isIngelogd(), true);
+});
+
+test('verlopen token: hasBearerToken false, token vergeten', async () => {
+  nep.verloopSec = 10;   // binnen de marge van 30 seconden, dus meteen verlopen
+  await login.zorgVoorSessie();
+  assert.equal(api.hasBearerToken(), false);
+  assert.equal(login.isIngelogd(), false);
+  assert.equal((api as any).bearerToken, null);
+});
+
+test('token met exp ver weg blijft geldig', async () => {
+  nep.verloopSec = 3600;
+  await login.zorgVoorSessie();
+  assert.equal(api.hasBearerToken(), true);
+});
+
+test('verlopen token wordt voor het request vernieuwd, zonder 401', async () => {
+  nep.verloopSec = 10;
+  await login.zorgVoorSessie();
+  nep.verloopSec = 3600;   // het vernieuwde token is wel geldig
+  await haalLeden();
+  assert.equal(nep.logins, 1);
+  assert.equal(nep.refreshes, 1);
+  assert.deepEqual(nep.verzoeken, ['GET /api/Login/Login', 'POST /api/Login/refresh', 'GET /api/Leden/GetObjects']);
+});
+
+test('gelijktijdige requests met verlopen token delen één refresh', async () => {
+  nep.verloopSec = 10;
+  await login.zorgVoorSessie();
+  nep.verloopSec = 3600;
+  await Promise.all([haalLeden(), haalLeden(), haalLeden()]);
+  assert.equal(nep.refreshes, 1);
+  assert.equal(nep.verzoeken.filter((v) => v === 'GET /api/Leden/GetObjects').length, 3);
 });
