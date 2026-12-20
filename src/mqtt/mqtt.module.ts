@@ -4,7 +4,7 @@ import { HeartbeatService } from './heartbeat.service';
 import { HealthServer } from './health.server';
 
 @Module({
-  providers: [MqttService, HeartbeatService, HealthServer],   // HealthServer: GET /Health op HEALTH_PORT
+  providers: [MqttService, HeartbeatService, HealthServer],   // HealthServer: GET /Health op PORT
   exports: [MqttService],
 })
 export class MqttModule {}
