@@ -69,3 +69,11 @@ test('bepaalAlbumWijzigingen: niet-beheerde gebruikers blijven altijd staan', ()
   assert.deepEqual(w.verwijderen, []);
   assert.deepEqual(w.rolWijzigen, []);
 });
+
+import { avatarTijd } from '../src/helios/helios.avatar';
+
+test('avatarTijd: tijdstempel uit de bestandsnaam van de avatar', () => {
+  assert.deepEqual(avatarTijd('https://x/helios/avatars/RichardJ-20261212164259.png'), new Date(2026, 11, 12, 16, 42, 59));
+  assert.deepEqual(avatarTijd('https://x/avatars/de-vries-20250101000000.JPG'), new Date(2025, 0, 1, 0, 0, 0));
+  assert.equal(avatarTijd('https://x/avatars/RichardJ.png'), null);
+});

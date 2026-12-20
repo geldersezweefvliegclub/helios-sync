@@ -10,6 +10,7 @@ import {HeliosLidTypes} from '../helios/helios.types';
 import {TOEVOEGEN, AANPASSEN, VERWIJDERD, HERSTEL, ELIMINEER} from '../mqtt/mqtt.types';
 import {LoginService} from '../helios/apiservice/login.service';
 import {LedenService} from '../helios/apiservice/leden.service';
+import {downloadAvatar} from '../helios/helios.avatar';
 
 const CRON_EXPRESSION = process.env.CRON_GOOGLE_BULKSYNC || '5 3 * * *';
 const CRON_TIMEZONE   = process.env.TZ || 'Europe/Amsterdam';
@@ -17,12 +18,6 @@ const CRON_TIMEZONE   = process.env.TZ || 'Europe/Amsterdam';
 // Vangnet: vindt de opruimronde meer weesaccounts dan dit, dan wordt er niets verwijderd en volgt een mail.
 // Beschermt tegen een lege of onvolledige ledenlijst uit Helios die anders alle accounts zou wissen.
 const MAX_WEES_ACCOUNTS = Number(process.env.GOOGLE_MAX_WEES_ACCOUNTS ?? 10);
-
-// Grotere avatars worden niet naar Google gestuurd (Pegasus verkleint foto's al bij het uploaden)
-const MAX_FOTO_BYTES = 5 * 1024 * 1024;
-const FOTO_MIME_TYPES: Record<string, string> = {
-   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jpe': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.bmp': 'image/bmp',
-};
 
 /**
  * Houdt Google Workspace accounts in sync met de ledenadministratie in Helios.
@@ -516,8 +511,7 @@ export class GoogleWorker
       {
          if (gewenst)
          {
-            const foto = await this.downloadAvatar(gewenst, lid);
-            if (!foto) return;
+            const foto = await downloadAvatar(gewenst);
             await this.accountService.zetFoto(gebruikersnaam, foto.data, foto.mimeType);
          }
          else
@@ -530,34 +524,6 @@ export class GoogleWorker
       {
          this.logger.warn(`Profielfoto van ${lid.NAAM} (${lid.ID}) niet bijgewerkt: ${err}`);
       }
-   }
-
-   /** Haalt de avatar op, of null (met een waarschuwing) als dat niet lukt of het geen bruikbare afbeelding is */
-   private async downloadAvatar(url: string, lid: LidRecord): Promise<{ data: Buffer, mimeType: string } | null>
-   {
-      const response = await fetch(url, {signal: AbortSignal.timeout(15000)});
-      if (!response.ok)
-      {
-         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) niet op te halen: HTTP ${response.status}`);
-         return null;
-      }
-
-      const extensie = (url.match(/\.[a-z]+$/i)?.[0] ?? '').toLowerCase();
-      const header = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-      const mimeType = Object.values(FOTO_MIME_TYPES).includes(header ?? '') ? header! : FOTO_MIME_TYPES[extensie];
-      if (!mimeType)
-      {
-         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) is geen JPEG, PNG, GIF of BMP (${header})`);
-         return null;
-      }
-
-      const data = Buffer.from(await response.arrayBuffer());
-      if (data.length === 0 || data.length > MAX_FOTO_BYTES)
-      {
-         this.logger.warn(`Avatar ${url} van ${lid.NAAM} (${lid.ID}) heeft een onbruikbare grootte (${data.length} bytes)`);
-         return null;
-      }
-      return {data, mimeType};
    }
 
    /**

@@ -11,6 +11,7 @@ import { GoogleAccountService } from '../google/google.account.service';
 import { ErrorMailService } from '../common/error-mail.service';
 import { ImmichAlbum, ImmichApiService, ImmichGebruiker } from './immich-api.service';
 import { FOTOBOEK_LIDTYPES } from './fotoboek.lidtypes';
+import { avatarTijd, downloadAvatar } from '../helios/helios.avatar';
 import { AlbumLid, AlbumRol, AlbumWijzigingen, bepaalAlbumWijzigingen, jaarVanAlbum, parseAlbumNamen, rolVoorAlbum } from './fotoboek.albums';
 
 const CRON_EXPRESSION = process.env.CRON_FOTOBOEK_BULKSYNC || '10 3 * * *';
@@ -410,7 +411,39 @@ export class FotoboekWorker implements OnApplicationBootstrap {
       }
     }
 
+    await this.syncFoto(gebruiker, lid);
     if (albums) await this.syncAlbumsVoorGebruiker(gebruiker, true);
+  }
+
+  /**
+   * Zet de profielfoto gelijk aan de avatar in Helios (AVATAR), als de gebruiker nog geen foto heeft of de avatar
+   * nieuwer is dan de foto (tijdstempel in de bestandsnaam van AVATAR tegen profileChangedAt). Zet het lid zelf een
+   * andere foto in het fotoboek, dan blijft die staan tot het lid een nieuwe avatar in Helios zet.
+   *
+   * Zonder AVATAR (geen foto, of PRIVACY) gebeurt er niets: Immich kan niet bijhouden of een foto van de koppeling
+   * komt of door het lid zelf gezet is, dus een foto wordt nooit verwijderd.
+   *
+   * Een mislukte foto mag de sync van de gebruiker niet laten falen: alleen een waarschuwing, de volgende sync
+   * probeert het opnieuw.
+   */
+  private async syncFoto(gebruiker: ImmichGebruiker, lid: LidRecord): Promise<void> {
+    const url = lid.AVATAR?.trim();
+    if (!url) return;
+
+    if (gebruiker.profileImagePath) {
+      const tijd = avatarTijd(url);
+      if (!tijd || tijd <= new Date(gebruiker.profileChangedAt)) return;
+    }
+
+    try {
+      const foto = await downloadAvatar(url);
+      this.logger.log(`Fotoboek profielfoto van ${gebruiker.email} zetten (${foto.mimeType}, ${foto.data.length} bytes)`);
+      await this.api.zetProfielfoto(gebruiker, foto);
+      gebruiker.profileImagePath = 'gezet';
+      gebruiker.profileChangedAt = new Date().toISOString();
+    } catch (err) {
+      this.logger.warn(`Fotoboek profielfoto van ${lid.NAAM} (${lid.ID}) niet bijgewerkt: ${err}`);
+    }
   }
 
   // ---------------------------------------------------------------------------

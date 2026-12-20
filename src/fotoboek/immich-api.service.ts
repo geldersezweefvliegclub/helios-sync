@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { AlbumLid, AlbumRol } from './fotoboek.albums';
+import { Avatar } from '../helios/helios.avatar';
 
 // gebruiker zoals de admin API van Immich hem teruggeeft (UserAdminResponseDto, alleen de velden die we gebruiken)
 export interface ImmichGebruiker {
@@ -11,6 +12,8 @@ export interface ImmichGebruiker {
   isAdmin: boolean;
   status: 'active' | 'removing' | 'deleted' | string;
   deletedAt: string | null;   // gezet bij een soft delete, de gebruiker kan dan nog hersteld worden
+  profileImagePath: string;   // leeg als de gebruiker geen profielfoto heeft
+  profileChangedAt: string;   // laatste wijziging van de profielfoto (bij een nieuwe gebruiker: het aanmaken)
 }
 
 // album zoals de API van Immich het teruggeeft (AlbumResponseDto, alleen de velden die we gebruiken). Sinds Immich 3
@@ -162,6 +165,39 @@ export class ImmichApiService {
 
   async herstelGebruiker(id: string): Promise<ImmichGebruiker> {
     return this.request<ImmichGebruiker>('POST', `/admin/users/${id}/restore`);
+  }
+
+  /**
+   * Zet de profielfoto van een gebruiker. Immich kent geen API waarmee een beheerder dat voor een ander doet: alleen
+   * de gebruiker zelf kan zijn foto zetten. Daarom krijgt de gebruiker een nieuw willekeurig wachtwoord, logt de
+   * koppeling daarmee als die gebruiker in, zet de foto en logt meteen weer uit. Het lid logt in met Google en
+   * gebruikt het wachtwoord niet.
+   */
+  async zetProfielfoto(gebruiker: ImmichGebruiker, foto: Avatar): Promise<void> {
+    const wachtwoord = randomBytes(24).toString('base64');
+    await this.request<unknown>('PUT', `/admin/users/${gebruiker.id}`, { password: wachtwoord });
+
+    const login = await fetch(`${this.baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: gebruiker.email, password: wachtwoord }),
+    });
+    if (!login.ok) throw new Error(`Inloggen als ${gebruiker.email} mislukt ${login.status}: ${await login.text()}`);
+    const { accessToken } = (await login.json()) as { accessToken: string };
+    const headers = { Authorization: `Bearer ${accessToken}` };
+
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(foto.data)], { type: foto.mimeType }), `avatar${foto.extensie}`);
+      const response = await fetch(`${this.baseUrl}/users/profile-image`, { method: 'POST', headers, body: form });
+      if (!response.ok) throw new Error(`Profielfoto zetten voor ${gebruiker.email} mislukt ${response.status}: ${await response.text()}`);
+    } finally {
+      // de sessie van de gebruiker niet laten staan
+      const logout = await fetch(`${this.baseUrl}/auth/logout`, { method: 'POST', headers }).catch((err) => err as Error);
+      if (logout instanceof Error || !logout.ok) {
+        this.logger.warn(`Uitloggen als ${gebruiker.email} mislukt: ${logout instanceof Error ? logout : logout.status}`);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
