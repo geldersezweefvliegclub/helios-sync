@@ -7,6 +7,7 @@ import { GoogleModule } from './google/google.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { EboekhoudenModule } from './e-boekhouden/eboekhouden.module';
 import { GlidernetModule } from './glidernet/glidernet.module';
+import { FotoboekModule } from './fotoboek/fotoboek.module';
 
 @Module({
   imports: [
@@ -48,11 +49,19 @@ import { GlidernetModule } from './glidernet/glidernet.module';
         EB_TEGENREKENING_CONTRIBUTIE: Joi.string().optional(),
         EB_SOURCE: Joi.string().default('helios'),
 
+        // Fotoboek (Immich), leeg IMMICH_USERNAME of IMMICH_PASSWORD = uitgeschakeld
+        IMMICH_URL: Joi.string().uri().default('https://fotoboek.gezc.org'),
+        IMMICH_USERNAME: Joi.string().optional().allow(''),
+        IMMICH_PASSWORD: Joi.string().optional().allow(''),
+        FOTOBOEK_QUOTA_GB: Joi.number().min(0).optional(),
+        FOTOBOEK_MAX_TE_VERWIJDEREN: Joi.number().integer().min(0).optional(),
+
         // Cron schedules
         CRON_EB_BULKSYNC: Joi.string().optional(),
         CRON_GOOGLE_BULKSYNC: Joi.string().optional(),
         GOOGLE_MAX_WEES_ACCOUNTS: Joi.number().integer().min(0).optional(),
         CRON_GLIDERNET_BULKSYNC: Joi.string().optional(),
+        CRON_FOTOBOEK_BULKSYNC: Joi.string().optional(),
         TZ: Joi.string().default('Europe/Amsterdam'),
 
         // Logging
@@ -65,6 +74,7 @@ import { GlidernetModule } from './glidernet/glidernet.module';
     MqttModule,
     EboekhoudenModule,
     GlidernetModule,
+    FotoboekModule,
   ],
 })
 export class AppModule {}

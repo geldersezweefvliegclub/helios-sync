@@ -1,0 +1,155 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'node:crypto';
+
+// gebruiker zoals de admin API van Immich hem teruggeeft (UserAdminResponseDto, alleen de velden die we gebruiken)
+export interface ImmichGebruiker {
+  id: string;
+  email: string;
+  name: string;
+  isAdmin: boolean;
+  status: 'active' | 'removing' | 'deleted' | string;
+  deletedAt: string | null;   // gezet bij een soft delete, de gebruiker kan dan nog hersteld worden
+}
+
+// opslaglimiet van een nieuwe gebruiker. Immich rekent in GiB (1024³), net als het veld op de beheerpagina
+const QUOTA_GB = Number(process.env.FOTOBOEK_QUOTA_GB ?? 20);
+
+// wachttijden (ms) voor het opnieuw proberen van een GET als de verbinding wegvalt
+const RETRY_WACHTTIJDEN = [250, 1000];
+
+/**
+ * Toegang tot de REST API van het fotoboek (Immich). De koppeling logt in met een beheerdersaccount
+ * (IMMICH_USERNAME / IMMICH_PASSWORD) en gebruikt het access token als Bearer token. Geeft de API een
+ * 401, dan wordt één keer opnieuw ingelogd.
+ */
+@Injectable()
+export class ImmichApiService {
+  private readonly logger = new Logger(ImmichApiService.name);
+  private accessToken: string | null = null;
+
+  constructor(private readonly config: ConfigService) {}
+
+  // zonder wachtwoord staat de fotoboek koppeling uit
+  isGeconfigureerd(): boolean {
+    return !!this.config.get<string>('IMMICH_USERNAME') && !!this.config.get<string>('IMMICH_PASSWORD');
+  }
+
+  private get baseUrl(): string {
+    const url = this.config.getOrThrow<string>('IMMICH_URL');
+    return (url.endsWith('/') ? url.slice(0, -1) : url) + '/api';
+  }
+
+  private async login(): Promise<string> {
+    this.logger.debug('Inloggen bij het fotoboek');
+    const response = await fetch(`${this.baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: this.config.getOrThrow<string>('IMMICH_USERNAME'),
+        password: this.config.getOrThrow<string>('IMMICH_PASSWORD'),
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Inloggen fotoboek mislukt ${response.status}: ${await response.text()}`);
+    }
+
+    const data = (await response.json()) as { accessToken: string; isAdmin: boolean };
+    if (!data.isAdmin) throw new Error(`Account ${this.config.get('IMMICH_USERNAME')} is geen beheerder in het fotoboek`);
+
+    this.accessToken = data.accessToken;
+    return this.accessToken;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, opnieuw = true): Promise<T> {
+    const token = this.accessToken ?? (await this.login());
+    const url = `${this.baseUrl}${path}`;
+
+    this.logger.debug(`${method} ${url}`);
+    const response = await this.fetchMetRetry(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    // sessie verlopen of ingetrokken: één keer opnieuw inloggen
+    if (response.status === 401 && opnieuw) {
+      this.accessToken = null;
+      return this.request<T>(method, path, body, false);
+    }
+
+    if (!response.ok) {
+      throw new Error(`Fotoboek ${method} ${path} mislukt ${response.status}: ${await response.text()}`);
+    }
+
+    if (response.status === 204) return undefined as T;
+    const tekst = await response.text();
+    return (tekst ? JSON.parse(tekst) : undefined) as T;
+  }
+
+  // alleen een GET wordt opnieuw geprobeerd; bij een POST of PUT is niet bekend of die al verwerkt is
+  private async fetchMetRetry(url: string, init: RequestInit): Promise<Response> {
+    for (let poging = 0; ; poging++) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        if (init.method !== 'GET' || poging >= RETRY_WACHTTIJDEN.length) throw err;
+        const oorzaak = (err as { cause?: unknown }).cause ?? err;
+        this.logger.warn(`GET ${url} verbinding mislukt (${oorzaak}), opnieuw proberen`);
+        await new Promise((resolve) => setTimeout(resolve, RETRY_WACHTTIJDEN[poging]));
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gebruikers
+  // ---------------------------------------------------------------------------
+
+  /** Alle gebruikers, ook die met een soft delete (nog te herstellen) */
+  async getGebruikers(): Promise<ImmichGebruiker[]> {
+    return this.request<ImmichGebruiker[]>('GET', '/admin/users?withDeleted=true');
+  }
+
+  /** Gebruiker met dit e-mailadres (hoofdletters maken niet uit), of null */
+  async zoekGebruiker(email: string): Promise<ImmichGebruiker | null> {
+    const gezocht = email.toLowerCase();
+    return (await this.getGebruikers()).find((g) => g.email.toLowerCase() === gezocht) ?? null;
+  }
+
+  /**
+   * Maakt een gebruiker aan. Het wachtwoord is willekeurig en wordt nergens bewaard: het lid logt in met
+   * Google (OAuth), Immich koppelt die login aan de gebruiker met hetzelfde e-mailadres.
+   * De opslaglimiet (QUOTA_GB) wordt alleen hier gezet: een limiet die de beheerder daarna op de beheerpagina van
+   * Immich aanpast, wordt door de koppeling niet overschreven.
+   */
+  async maakGebruiker(email: string, naam: string): Promise<ImmichGebruiker> {
+    return this.request<ImmichGebruiker>('POST', '/admin/users', {
+      email,
+      name: naam,
+      password: randomBytes(24).toString('base64'),
+      shouldChangePassword: false,
+      notify: false,
+      quotaSizeInBytes: QUOTA_GB * 1024 ** 3,
+    });
+  }
+
+  async wijzigGebruiker(id: string, wijzigingen: { email?: string; name?: string }): Promise<ImmichGebruiker> {
+    return this.request<ImmichGebruiker>('PUT', `/admin/users/${id}`, wijzigingen);
+  }
+
+  /**
+   * Soft delete: de gebruiker kan niet meer inloggen en wordt na de wachttijd van Immich (standaard 7 dagen)
+   * definitief verwijderd. Tot die tijd kan herstelGebruiker hem terughalen, met zijn albums en foto's.
+   */
+  async verwijderGebruiker(id: string): Promise<void> {
+    await this.request<unknown>('DELETE', `/admin/users/${id}`, { force: false });
+  }
+
+  async herstelGebruiker(id: string): Promise<ImmichGebruiker> {
+    return this.request<ImmichGebruiker>('POST', `/admin/users/${id}/restore`);
+  }
+}
