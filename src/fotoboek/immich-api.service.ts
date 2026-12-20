@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
+import { AlbumLid, AlbumRol } from './fotoboek.albums';
 
 // gebruiker zoals de admin API van Immich hem teruggeeft (UserAdminResponseDto, alleen de velden die we gebruiken)
 export interface ImmichGebruiker {
@@ -10,6 +11,14 @@ export interface ImmichGebruiker {
   isAdmin: boolean;
   status: 'active' | 'removing' | 'deleted' | string;
   deletedAt: string | null;   // gezet bij een soft delete, de gebruiker kan dan nog hersteld worden
+}
+
+// album zoals de API van Immich het teruggeeft (AlbumResponseDto, alleen de velden die we gebruiken). Sinds Immich 3
+// is er geen ownerId meer: de eigenaar staat in albumUsers met de rol owner
+export interface ImmichAlbum {
+  id: string;
+  albumName: string;
+  albumUsers: { user: { id: string; email: string }; role: AlbumRol | 'owner' }[];
 }
 
 // opslaglimiet van een nieuwe gebruiker. Immich rekent in GiB (1024³), net als het veld op de beheerpagina
@@ -27,6 +36,7 @@ const RETRY_WACHTTIJDEN = [250, 1000];
 export class ImmichApiService {
   private readonly logger = new Logger(ImmichApiService.name);
   private accessToken: string | null = null;
+  private eigenUserId: string | null = null;   // id van het account van de koppeling, eigenaar van de gedeelde albums
 
   constructor(private readonly config: ConfigService) {}
 
@@ -55,10 +65,11 @@ export class ImmichApiService {
       throw new Error(`Inloggen fotoboek mislukt ${response.status}: ${await response.text()}`);
     }
 
-    const data = (await response.json()) as { accessToken: string; isAdmin: boolean };
+    const data = (await response.json()) as { accessToken: string; userId: string; isAdmin: boolean };
     if (!data.isAdmin) throw new Error(`Account ${this.config.get('IMMICH_USERNAME')} is geen beheerder in het fotoboek`);
 
     this.accessToken = data.accessToken;
+    this.eigenUserId = data.userId;
     return this.accessToken;
   }
 
@@ -151,5 +162,38 @@ export class ImmichApiService {
 
   async herstelGebruiker(id: string): Promise<ImmichGebruiker> {
     return this.request<ImmichGebruiker>('POST', `/admin/users/${id}/restore`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Albums van het account van de koppeling
+  // ---------------------------------------------------------------------------
+
+  /** Alle albums waarvan het account van de koppeling eigenaar is, met hun leden */
+  async getEigenAlbums(): Promise<ImmichAlbum[]> {
+    const albums = await this.request<ImmichAlbum[]>('GET', '/albums?isOwned=true');   // logt zo nodig in, dat zet eigenUserId
+    // isOwned filtert al, voor de zekerheid nog controleren dat de koppeling echt de eigenaar is
+    return albums.filter((a) => a.albumUsers.some((au) => au.role === 'owner' && au.user.id === this.eigenUserId));
+  }
+
+  async maakAlbum(naam: string, leden: AlbumLid[]): Promise<ImmichAlbum> {
+    return this.request<ImmichAlbum>('POST', '/albums', {
+      albumName: naam,
+      albumUsers: leden.map((l) => ({ userId: l.userId, role: l.rol })),
+    });
+  }
+
+  async voegLedenToe(albumId: string, leden: AlbumLid[]): Promise<void> {
+    if (leden.length === 0) return;
+    await this.request<unknown>('PUT', `/albums/${albumId}/users`, {
+      albumUsers: leden.map((l) => ({ userId: l.userId, role: l.rol })),
+    });
+  }
+
+  async wijzigRol(albumId: string, userId: string, rol: AlbumRol): Promise<void> {
+    await this.request<unknown>('PUT', `/albums/${albumId}/user/${userId}`, { role: rol });
+  }
+
+  async verwijderLid(albumId: string, userId: string): Promise<void> {
+    await this.request<unknown>('DELETE', `/albums/${albumId}/user/${userId}`);
   }
 }

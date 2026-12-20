@@ -54,6 +54,8 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
         IMMICH_USERNAME: Joi.string().optional().allow(''),
         IMMICH_PASSWORD: Joi.string().optional().allow(''),
         FOTOBOEK_QUOTA_GB: Joi.number().min(0).optional(),
+        FOTOBOEK_EDITOR_JAREN: Joi.number().integer().min(0).empty('').optional(),
+        FOTOBOEK_ALBUMS: Joi.string().optional().allow(''),
         FOTOBOEK_MAX_TE_VERWIJDEREN: Joi.number().integer().min(0).optional(),
 
         // Cron schedules
