@@ -3,8 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as mqtt from 'mqtt';
 import { lastWill } from './heartbeat.bericht';
-import { FACTUUR_UPLOAD, FactuurBericht, HeliosMqttType, RawHeliosMqttData, RawMqttMessage } from './mqtt.types';
-import { MQTT_LEDEN, MQTT_STARTLIJST, MQTT_AANWEZIG, MQTT_DAGINFO, MQTT_VLIEGTUIGEN, HeliosMqttEvent, MQTT_VERBONDEN, MQTT_FACTUUR, HeliosFactuurEvent } from './mqtt.events';
+import { ContributieFactuurBericht, DdwvFactuurBericht, FACTUUR_CONTRIBUTIE, FACTUUR_DDWV, HeliosMqttType, RawHeliosMqttData, RawMqttMessage } from './mqtt.types';
+import { MQTT_LEDEN, MQTT_STARTLIJST, MQTT_AANWEZIG, MQTT_DAGINFO, MQTT_VLIEGTUIGEN, HeliosMqttEvent, MQTT_VERBONDEN, MQTT_FACTUUR_CONTRIBUTIE, MQTT_FACTUUR_DDWV, ContributieFactuurEvent, DdwvFactuurEvent } from './mqtt.events';
 
 // wachttijd tussen pogingen om een verbroken verbinding met de broker te herstellen
 const RECONNECT_PERIOD = 5000;
@@ -104,19 +104,34 @@ export class MqttService implements OnApplicationBootstrap, OnApplicationShutdow
     }
   }
 
-  // factuur_upload van FacturenService in Helios.js: tabel is oper_facturen (contributie) of oper_transacties (DDWV)
+  // factuurberichten van FacturenService in Helios.js: het type bepaalt de soort factuur en het event
+  //  - factuur_contributie: een contributiefactuur (oper_facturen)
+  //  - factuur_ddwv:        een DDWV factuur uit transacties (oper_transacties)
   private handleFactuurMessage(topic: string, payload: Buffer): void {
-    const raw = this.parse<FactuurBericht>(topic, payload);
+    const raw = this.parse<ContributieFactuurBericht | DdwvFactuurBericht>(topic, payload);
     if (!raw) return;
 
-    if (raw.type !== FACTUUR_UPLOAD || !raw.data) {
-      this.logger.debug(`No handler for type ${raw.type} on ${topic}`);
+    if (!raw.data) {
+      this.logger.debug(`Geen data in ${raw.type} op ${topic}`);
       return;
     }
 
-    const bericht = raw.data;
-    this.logger.verbose(`MQTT: ${raw.type} on ${raw.table} (lid: ${bericht.LIDNR}, factuur: ${bericht.FACTUUR_ID}, regels: ${bericht.REGELS?.length ?? 0})`);
-    this.eventEmitter.emit(MQTT_FACTUUR, new HeliosFactuurEvent(raw.table, bericht));
+    switch (raw.type) {
+      case FACTUUR_CONTRIBUTIE: {
+        const bericht = raw.data as ContributieFactuurBericht;
+        this.logger.verbose(`MQTT: ${raw.type} (lid: ${bericht.LIDNR}, factuur: ${bericht.FACTUUR_ID})`);
+        this.eventEmitter.emit(MQTT_FACTUUR_CONTRIBUTIE, new ContributieFactuurEvent(bericht));
+        break;
+      }
+      case FACTUUR_DDWV: {
+        const bericht = raw.data as DdwvFactuurBericht;
+        this.logger.verbose(`MQTT: ${raw.type} (lid: ${bericht.LIDNR}, vliegdag: ${bericht.DATUM}, regels: ${bericht.REGELS?.length ?? 0})`);
+        this.eventEmitter.emit(MQTT_FACTUUR_DDWV, new DdwvFactuurEvent(bericht));
+        break;
+      }
+      default:
+        this.logger.debug(`No handler for type ${raw.type} on ${topic}`);
+    }
   }
 
   private handleHeliosMessage(topic: string, payload: Buffer): void {

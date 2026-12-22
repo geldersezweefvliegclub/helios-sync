@@ -4,14 +4,33 @@ import * as path from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
-import { HeliosFactuurEvent, HeliosMqttEvent, MQTT_FACTUUR, MQTT_LEDEN } from '../mqtt/mqtt.events';
+import { ContributieFactuurEvent, DdwvFactuurEvent, HeliosMqttEvent, MQTT_FACTUUR_CONTRIBUTIE, MQTT_FACTUUR_DDWV, MQTT_LEDEN } from '../mqtt/mqtt.events';
 import { LidRecord } from '../helios/helios.leden';
 import { LoginService } from '../helios/apiservice/login.service';
 import { LedenService } from '../helios/apiservice/leden.service';
 import { FacturenService } from '../helios/apiservice/facturen.service';
 import { EboekhoudenApiService, EbInvoice, EbInvoiceItem, EbMemberBody } from './eboekhouden-api.service';
-import { FactuurBericht } from '../mqtt/mqtt.types';
 import { ErrorMailService } from '../common/error-mail.service';
+
+// een factuur zoals hij in e-Boekhouden aangemaakt wordt; onContributieFactuur en onDdwvFactuur zetten hun bericht
+// hierin om, zodat beide via dezelfde functies (verwerkFactuur, factuur2eBoekhouden) naar e-Boekhouden gaan
+interface EbFactuur {
+  omschrijving: string;           // voor de log en de foutmail, bijv. "contributiefactuur 12 voor Jan (LIDNR=123)"
+  lidnr: string | null;
+  referentie: string;             // unieke referentie, voor de duplicaat check (max 50 tekens)
+  sjabloon: string;               // naam van het factuursjabloon in e-Boekhouden
+  datum: string;                  // YYYY-MM-DD
+  tekst: string | null;
+  regels: EbFactuurRegel[];
+}
+
+interface EbFactuurRegel {
+  grootboek: string | null;       // code van de grootboekrekening
+  code: string | null;            // regelcode op de factuur
+  omschrijving: string;
+  aantal: number;
+  prijs: number;                  // per eenheid
+}
 
 interface HeliosLidExtended extends LidRecord {
   ADRES?: string;
@@ -28,8 +47,8 @@ const FACTUUR_LOG_DIR = 'eboekhouden.log';
 
 // instellingen voor facturen in e-Boekhouden
 const BETAALTERMIJN = Number(process.env.EB_BETAALTERMIJN || 14);                               // dagen
-const SJABLOON_CONTRIBUTIE = process.env.EB_SJABLOON_CONTRIBUTIE || 'Factuur Lidmaatschap';     // oper_facturen
-const SJABLOON_DDWV = process.env.EB_SJABLOON_DDWV || 'Factuur Lid';                            // oper_transacties
+const SJABLOON_CONTRIBUTIE = process.env.EB_SJABLOON_CONTRIBUTIE || 'Factuur Lidmaatschap';     // factuur_contributie
+const SJABLOON_DDWV = process.env.EB_SJABLOON_DDWV || 'Factuur Lid';                            // factuur_ddwv
 const TEGENREKENING_CONTRIBUTIE = process.env.EB_TEGENREKENING_CONTRIBUTIE || '1800';           // grootboek contributie
 
 @Injectable()
@@ -81,131 +100,159 @@ export class EboekhoudenWorker {
   }
 
   // ---------------------------------------------------------------------------
-  // MQTT event: factuur_upload van Helios.js (gezc/helios/factuur)
+  // MQTT event: factuur_contributie van Helios.js (gezc/helios/factuur)
+  //  - sjabloon SJABLOON_CONTRIBUTIE, grootboek TEGENREKENING_CONTRIBUTIE, regelcode de lidmaatschapscode
+  //  - referentie "Helios factuur <FACTUUR_ID>"
+  //  - het factuurnummer komt terug in FACTUUR_NUMMER van de factuur
   // ---------------------------------------------------------------------------
 
-  @OnEvent(MQTT_FACTUUR, { async: true })
-  async onFactuur(event: HeliosFactuurEvent): Promise<void> {
-    const tekst = `Factuur ontvangen (${event.table}):\n${JSON.stringify(event.bericht, null, 2)}`;
-    console.log(tekst);
-    await this.logFactuur(tekst);
+  @OnEvent(MQTT_FACTUUR_CONTRIBUTIE, { async: true })
+  async onContributieFactuur(event: ContributieFactuurEvent): Promise<void> {
+    const bericht = event.bericht;
+    await this.logFactuur(`Contributiefactuur ontvangen:\n${JSON.stringify(bericht, null, 2)}`);
 
-    const omschrijving = `factuur ${event.bericht.FACTUUR_ID ?? event.bericht.OMSCHRIJVING} voor ${event.bericht.NAAM} (LIDNR=${event.bericht.LIDNR})`;
+    const factuur: EbFactuur = {
+      omschrijving: `contributiefactuur ${bericht.FACTUUR_ID} voor ${bericht.NAAM} (LIDNR=${bericht.LIDNR})`,
+      lidnr: bericht.LIDNR,
+      referentie: `Helios factuur ${bericht.FACTUUR_ID}`,
+      sjabloon: SJABLOON_CONTRIBUTIE,
+      datum: bericht.DATUM,
+      tekst: bericht.OMSCHRIJVING,
+      regels: (bericht.REGELS ?? []).map((regel) => ({
+        grootboek: TEGENREKENING_CONTRIBUTIE,
+        code: regel.CODE,
+        omschrijving: regel.OMSCHRIJVING ?? bericht.OMSCHRIJVING ?? '',
+        aantal: regel.AANTAL,
+        prijs: regel.BEDRAG_PER_EENHEID,
+      })),
+    };
+
+    await this.verwerkFactuur(factuur, async (factuurNummer) => {
+      if (!bericht.FACTUUR_GUID) throw new Error('Contributiefactuur heeft geen FACTUUR_GUID');
+      await this.facturenService.saveFactuurNummer(bericht.FACTUUR_GUID, factuurNummer);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // MQTT event: factuur_ddwv van Helios.js (gezc/helios/factuur)
+  //  - sjabloon SJABLOON_DDWV, grootboek CODE (EXT_REF van het transactietype), regelcode TRANSACTIE_ID
+  //  - referentie "Helios transactie <laagste TRANSACTIE_ID>"; een transactie komt maar op één factuur, dus dat
+  //    is uniek per factuur
+  //  - het factuurnummer komt terug in EXT_REF van iedere transactie op de factuur
+  // ---------------------------------------------------------------------------
+
+  @OnEvent(MQTT_FACTUUR_DDWV, { async: true })
+  async onDdwvFactuur(event: DdwvFactuurEvent): Promise<void> {
+    const bericht = event.bericht;
+    await this.logFactuur(`DDWV factuur ontvangen:\n${JSON.stringify(bericht, null, 2)}`);
+
+    const regels = bericht.REGELS ?? [];
+    const ids = regels.map((r) => r.TRANSACTIE_ID).filter((id): id is number => id != null);
+    const factuur: EbFactuur = {
+      omschrijving: `DDWV factuur ${bericht.DATUM} voor ${bericht.NAAM} (LIDNR=${bericht.LIDNR})`,
+      lidnr: bericht.LIDNR,
+      referentie: ids.length ? `Helios transactie ${Math.min(...ids)}` : '',
+      sjabloon: SJABLOON_DDWV,
+      datum: bericht.DATUM,
+      tekst: bericht.OMSCHRIJVING,
+      regels: regels.map((regel) => ({
+        grootboek: regel.CODE,
+        code: regel.TRANSACTIE_ID?.toString() ?? null,
+        omschrijving: regel.OMSCHRIJVING ?? bericht.OMSCHRIJVING ?? '',
+        aantal: regel.AANTAL,
+        prijs: regel.BEDRAG_PER_EENHEID,
+      })),
+    };
+
+    await this.verwerkFactuur(factuur, async (factuurNummer) => {
+      const guids = regels.map((r) => r.TRANSACTIE_GUID).filter((g): g is string => !!g);
+      if (guids.length !== regels.length) throw new Error('Niet alle factuurregels hebben een TRANSACTIE_GUID');
+      for (const guid of guids) {
+        await this.facturenService.saveTransactieExtRef(guid, factuurNummer);
+      }
+    });
+  }
+
+  // gedeelde verwerking van een factuur: aanmaken in e-Boekhouden en het factuurnummer terugzetten in Helios
+  // (factuurNummer2Helios, verschilt per soort factuur). Ook bij een al bestaande factuur (duplicaat) wordt het
+  // factuurnummer teruggezet, dan wordt een eerder mislukte opslag alsnog gedaan. Een fout geeft een foutmail.
+  // Facturen worden één voor één verwerkt (factuurWachtrij)
+  private async verwerkFactuur(factuur: EbFactuur, factuurNummer2Helios: (factuurNummer: string) => Promise<void>): Promise<void> {
     const verwerk = async (): Promise<void> => {
       let invoice: EbInvoice;
       try {
-        invoice = await this.factuur2eBoekhouden(event.table, event.bericht);
-        this.logger.log(`e-Boekhouden ${omschrijving}: ${invoice.invoiceNumber} (id ${invoice.id}, totaal ${invoice.totalAmount})`);
+        invoice = await this.factuur2eBoekhouden(factuur);
+        this.logger.log(`e-Boekhouden ${factuur.omschrijving}: ${invoice.invoiceNumber} (id ${invoice.id}, totaal ${invoice.totalAmount})`);
       } catch (err) {
-        this.logger.error(`e-Boekhouden ${omschrijving} mislukt: ${err}`);
-        await this.errorMail.sendSyncError(`e-Boekhouden ${omschrijving} mislukt`, err);
+        this.logger.error(`e-Boekhouden ${factuur.omschrijving} mislukt: ${err}`);
+        await this.errorMail.sendSyncError(`e-Boekhouden ${factuur.omschrijving} mislukt`, err);
         return;
       }
 
-      // ook bij een al bestaande factuur (duplicaat), dan wordt een eerder mislukte opslag alsnog gedaan
       try {
-        await this.factuurNummer2Helios(event.table, event.bericht, invoice.invoiceNumber);
+        await this.loginService.zorgVoorSessie();
+        await factuurNummer2Helios(invoice.invoiceNumber);
       } catch (err) {
-        this.logger.error(`Factuurnummer ${invoice.invoiceNumber} van ${omschrijving} opslaan in Helios mislukt: ${err}`);
-        await this.errorMail.sendSyncError(`Factuurnummer ${invoice.invoiceNumber} van ${omschrijving} opslaan in Helios mislukt`, err);
+        this.logger.error(`Factuurnummer ${invoice.invoiceNumber} van ${factuur.omschrijving} opslaan in Helios mislukt: ${err}`);
+        await this.errorMail.sendSyncError(`Factuurnummer ${invoice.invoiceNumber} van ${factuur.omschrijving} opslaan in Helios mislukt`, err);
       }
     };
     this.factuurWachtrij = this.factuurWachtrij.then(verwerk);
     await this.factuurWachtrij;
   }
 
-  // slaat het factuurnummer van e-Boekhouden op in Helios: bij contributie in FACTUUR_NUMMER van de factuur, bij DDWV
-  // in EXT_REF van iedere transactie op de factuur
-  private async factuurNummer2Helios(table: string, bericht: FactuurBericht, factuurNummer: string): Promise<void> {
-    await this.loginService.zorgVoorSessie();
-
-    if (table === 'oper_facturen') {
-      if (!bericht.FACTUUR_GUID) throw new Error('Factuurbericht heeft geen FACTUUR_GUID (Helios.js te oud?)');
-      await this.facturenService.saveFactuurNummer(bericht.FACTUUR_GUID, factuurNummer);
-      return;
-    }
-
-    const guids = bericht.REGELS.map((r) => r.TRANSACTIE_GUID).filter((g): g is string => !!g);
-    if (guids.length !== bericht.REGELS.length) throw new Error('Niet alle factuurregels hebben een TRANSACTIE_GUID (Helios.js te oud?)');
-    for (const guid of guids) {
-      await this.facturenService.saveTransactieExtRef(guid, factuurNummer);
-    }
-  }
-
-  // unieke referentie van een factuur uit Helios, max 50 tekens (e-Boekhouden). Wordt gebruikt voor de duplicaat check:
-  //  - contributie: het ID van de factuur in oper_facturen
-  //  - DDWV: het laagste transactie ID; een transactie wordt maar op één factuur gezet, dus dat is uniek per factuur
-  private factuurReferentie(ddwv: boolean, bericht: FactuurBericht): string {
-    if (!ddwv) {
-      if (bericht.FACTUUR_ID == null) throw new Error('Contributiefactuur heeft geen FACTUUR_ID');
-      return `Helios factuur ${bericht.FACTUUR_ID}`;
-    }
-
-    const ids = bericht.REGELS.map((r) => r.TRANSACTIE_ID).filter((id): id is number => id != null);
-    if (!ids.length) throw new Error('DDWV factuur heeft geen TRANSACTIE_ID in de regels');
-    return `Helios transactie ${Math.min(...ids)}`;
-  }
-
   // maakt de factuur aan in e-Boekhouden en geeft de aangemaakte factuur van e-Boekhouden terug:
-  //  - ebLid: de relatiecode in e-Boekhouden is het LIDNR
-  //  - oper_facturen (contributie): sjabloon SJABLOON_CONTRIBUTIE, grootboek TEGENREKENING_CONTRIBUTIE, regelcode CODE
-  //  - oper_transacties (DDWV): sjabloon SJABLOON_DDWV, grootboek CODE (EXT_REF van het transactietype), regelcode TRANSACTIE_ID
+  //  - de relatiecode in e-Boekhouden is het LIDNR
   //  - geen btw, niet per e-mail versturen en niet in de boekhouding plaatsen
-  //  - bestaat de factuur al (zelfde referentie, zie factuurReferentie) dan wordt de bestaande teruggegeven
-  private async factuur2eBoekhouden(table: string, bericht: FactuurBericht): Promise<EbInvoice> {
-    if (!bericht.LIDNR) throw new Error(`Lid ${bericht.LID_ID} (${bericht.NAAM}) heeft geen LIDNR`);
-    if (!bericht.REGELS?.length) throw new Error('Factuur heeft geen regels');
+  //  - bestaat de factuur al (zelfde referentie) dan wordt de bestaande teruggegeven
+  private async factuur2eBoekhouden(factuur: EbFactuur): Promise<EbInvoice> {
+    if (!factuur.lidnr) throw new Error('Lid heeft geen LIDNR');
+    if (!factuur.regels.length) throw new Error('Factuur heeft geen regels');
+    if (!factuur.referentie) throw new Error('Factuur heeft geen referentie');
 
-    const ddwv = table === 'oper_transacties';
-    if (!ddwv && table !== 'oper_facturen') throw new Error(`Onbekende tabel voor factuur: ${table}`);
-
-    const ebLid = await this.api.findMemberByNumber(bericht.LIDNR);
-    if (!ebLid) throw new Error(`Lid ${bericht.LIDNR} niet gevonden in e-Boekhouden`);
+    const ebLid = await this.api.findMemberByNumber(factuur.lidnr);
+    if (!ebLid) throw new Error(`Lid ${factuur.lidnr} niet gevonden in e-Boekhouden`);
 
     // duplicaat check: bestaat er bij deze relatie al een factuur met dezelfde referentie, dan die teruggeven
-    const referentie = this.factuurReferentie(ddwv, bericht);
-    const bestaand = (await this.api.getInvoicesOfRelation(ebLid.id)).find((f) => f.reference === referentie);
+    const bestaand = (await this.api.getInvoicesOfRelation(ebLid.id)).find((f) => f.reference === factuur.referentie);
     if (bestaand) {
-      this.logger.warn(`Factuur '${referentie}' bestaat al in e-Boekhouden (${bestaand.invoiceNumber}), niet opnieuw aangemaakt`);
+      this.logger.warn(`Factuur '${factuur.referentie}' bestaat al in e-Boekhouden (${bestaand.invoiceNumber}), niet opnieuw aangemaakt`);
       return this.api.getInvoice(bestaand.id);
     }
 
-    const sjabloonNaam = ddwv ? SJABLOON_DDWV : SJABLOON_CONTRIBUTIE;
-    const sjabloon = await this.api.findInvoiceTemplateByName(sjabloonNaam);
-    if (!sjabloon) throw new Error(`Factuursjabloon '${sjabloonNaam}' niet gevonden in e-Boekhouden`);
+    const sjabloon = await this.api.findInvoiceTemplateByName(factuur.sjabloon);
+    if (!sjabloon) throw new Error(`Factuursjabloon '${factuur.sjabloon}' niet gevonden in e-Boekhouden`);
 
     // grootboekrekeningen opzoeken, iedere code maar één keer
     const ledgerIds = new Map<string, number>();
     const items: EbInvoiceItem[] = [];
-    for (const regel of bericht.REGELS) {
-      const ledgerCode = ddwv ? regel.CODE : TEGENREKENING_CONTRIBUTIE;
-      if (!ledgerCode) throw new Error(`Factuurregel '${regel.OMSCHRIJVING}' heeft geen grootboekrekening (CODE / EXT_REF)`);
+    for (const regel of factuur.regels) {
+      if (!regel.grootboek) throw new Error(`Factuurregel '${regel.omschrijving}' heeft geen grootboekrekening`);
 
-      if (!ledgerIds.has(ledgerCode)) {
-        const ledger = await this.api.findLedgerByCode(ledgerCode);
-        if (!ledger) throw new Error(`Grootboekrekening ${ledgerCode} niet gevonden in e-Boekhouden`);
-        ledgerIds.set(ledgerCode, ledger.id);
+      if (!ledgerIds.has(regel.grootboek)) {
+        const ledger = await this.api.findLedgerByCode(regel.grootboek);
+        if (!ledger) throw new Error(`Grootboekrekening ${regel.grootboek} niet gevonden in e-Boekhouden`);
+        ledgerIds.set(regel.grootboek, ledger.id);
       }
 
-      const code = ddwv ? regel.TRANSACTIE_ID?.toString() : regel.CODE;
       items.push({
-        quantity: regel.AANTAL,
-        code: code ?? undefined,
-        description: regel.OMSCHRIJVING ?? bericht.OMSCHRIJVING ?? '',
-        pricePerUnit: regel.BEDRAG_PER_EENHEID,
+        quantity: regel.aantal,
+        code: regel.code ?? undefined,
+        description: regel.omschrijving,
+        pricePerUnit: regel.prijs,
         vatCode: 'GEEN',
-        ledgerId: ledgerIds.get(ledgerCode)!,
+        ledgerId: ledgerIds.get(regel.grootboek)!,
       });
     }
 
     const created = await this.api.createInvoice({
       relationId: ebLid.id,
-      date: bericht.DATUM,
+      date: factuur.datum,
       termOfPayment: BETAALTERMIJN,
       inExVat: 'EX',
       templateId: sjabloon.id,
-      reference: referentie,
-      text: bericht.OMSCHRIJVING ?? undefined,
+      reference: factuur.referentie,
+      text: factuur.tekst ?? undefined,
       items,
     });
 

@@ -12,32 +12,51 @@ export type HeliosMqttType =
    | typeof ELIMINEER;
 
 export interface RawMqttMessage<T = RawHeliosMqttData> {
-   type: string;        // HeliosMqttType op gezc/helios, FACTUUR_UPLOAD op gezc/helios/factuur
+   type: string;        // HeliosMqttType op gezc/helios, FACTUUR_CONTRIBUTIE of FACTUUR_DDWV op gezc/helios/factuur
    table: string;
    data: T;
    timestamp: string;
 }
 
-// type van het bericht dat FacturenService in Helios.js op <MQTT_TOPIC>/factuur (gezc/helios/factuur) publiceert
-export const FACTUUR_UPLOAD = 'factuur_upload';
+// types van de factuurberichten die FacturenService in Helios.js op <MQTT_TOPIC>/factuur (gezc/helios/factuur)
+// publiceert. Ieder type heeft zijn eigen bericht en wordt door een eigen functie verwerkt
+export const FACTUUR_CONTRIBUTIE = 'factuur_contributie';    // ContributieFactuurBericht, uit oper_facturen
+export const FACTUUR_DDWV = 'factuur_ddwv';                  // DdwvFactuurBericht, uit oper_transacties
 
-// data van factuur_upload, gelijk aan FactuurBericht in Helios.js (src/modules/facturen/FactuurBericht.ts)
-export interface FactuurBericht {
-   FACTUUR_ID: number | null;    // null bij een DDWV factuur uit transacties
-   FACTUUR_GUID: string | null;  // oper_facturen record, voor het opslaan van FACTUUR_NUMMER; null bij DDWV
+// gelijk aan ContributieFactuurBericht in Helios.js (src/modules/facturen/FactuurBericht.ts)
+export interface ContributieFactuurBericht {
+   FACTUUR_ID: number;
+   FACTUUR_GUID: string;         // oper_facturen record, voor het opslaan van FACTUUR_NUMMER
    LID_ID: number;
    LIDNR: string | null;
    NAAM: string | null;
-   JAAR: number | null;          // null bij een DDWV factuur
-   DATUM: string;                // YYYY-MM-DD
+   JAAR: number;
+   DATUM: string;                // YYYY-MM-DD, de dag van uploaden
    OMSCHRIJVING: string | null;
-   REGELS: FactuurRegel[];
+   REGELS: ContributieFactuurRegel[];
 }
 
-export interface FactuurRegel {
-   TRANSACTIE_ID: number | null; // oper_transacties record, null bij een contributiefactuur
-   TRANSACTIE_GUID: string | null; // oper_transacties record, voor het opslaan van EXT_REF; null bij contributie
-   CODE: string | null;
+export interface ContributieFactuurRegel {
+   CODE: string | null;          // de lidmaatschapscode
+   OMSCHRIJVING: string | null;
+   AANTAL: number;
+   BEDRAG_PER_EENHEID: number;
+}
+
+// gelijk aan DdwvFactuurBericht in Helios.js (src/modules/facturen/FactuurBericht.ts)
+export interface DdwvFactuurBericht {
+   LID_ID: number;
+   LIDNR: string | null;
+   NAAM: string | null;
+   DATUM: string;                // YYYY-MM-DD, de vliegdag
+   OMSCHRIJVING: string | null;
+   REGELS: DdwvFactuurRegel[];
+}
+
+export interface DdwvFactuurRegel {
+   TRANSACTIE_ID: number;        // oper_transacties record
+   TRANSACTIE_GUID: string;      // oper_transacties record, voor het opslaan van EXT_REF
+   CODE: string | null;          // EXT_REF van het transactietype: de grootboekrekening
    OMSCHRIJVING: string | null;
    AANTAL: number;
    BEDRAG_PER_EENHEID: number;
