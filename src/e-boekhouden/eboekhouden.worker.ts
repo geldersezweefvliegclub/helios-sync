@@ -9,7 +9,7 @@ import { LidRecord } from '../helios/helios.leden';
 import { LoginService } from '../helios/apiservice/login.service';
 import { LedenService } from '../helios/apiservice/leden.service';
 import { FacturenService } from '../helios/apiservice/facturen.service';
-import { EboekhoudenApiService, EbInvoice, EbInvoiceItem, EbMemberBody } from './eboekhouden-api.service';
+import { EboekhoudenApiService, EbInvoice, EbInvoiceEmail, EbInvoiceItem, EbMemberBody } from './eboekhouden-api.service';
 import { ErrorMailService } from '../common/error-mail.service';
 
 // een factuur zoals hij in e-Boekhouden aangemaakt wordt; onContributieFactuur en onDdwvFactuur zetten hun bericht
@@ -22,6 +22,8 @@ interface EbFactuur {
   datum: string;                  // YYYY-MM-DD
   tekst: string | null;
   regels: EbFactuurRegel[];
+  email?: EbInvoiceEmail;         // gezet: e-Boekhouden mailt de factuur direct naar het lid
+  verwerken?: boolean;            // true: de factuur ook in de boekhouding verwerken (mutatie)
 }
 
 interface EbFactuurRegel {
@@ -50,6 +52,15 @@ const BETAALTERMIJN = Number(process.env.EB_BETAALTERMIJN || 14);               
 const SJABLOON_CONTRIBUTIE = process.env.EB_SJABLOON_CONTRIBUTIE || 'Factuur Lidmaatschap';     // factuur_contributie
 const SJABLOON_DDWV = process.env.EB_SJABLOON_DDWV || 'Factuur Lid';                            // factuur_ddwv
 const TEGENREKENING_CONTRIBUTIE = process.env.EB_TEGENREKENING_CONTRIBUTIE || '1800';           // grootboek contributie
+
+// afzender van de e-mail waarmee e-Boekhouden een DDWV factuur naar het lid stuurt
+const DDWV_EMAIL = process.env.EB_DDWV_EMAIL || 'ddwv@gezc.org';
+const DDWV_EMAIL_NAAM = process.env.EB_DDWV_EMAIL_NAAM || 'DDWV GeZC';
+
+const vandaag = () => new Intl.DateTimeFormat('sv-SE', { timeZone: CRON_TIMEZONE }).format(new Date());   // YYYY-MM-DD
+
+const escapeHtml = (tekst: string) =>
+  tekst.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 @Injectable()
 export class EboekhoudenWorker {
@@ -127,9 +138,9 @@ export class EboekhoudenWorker {
       })),
     };
 
-    await this.verwerkFactuur(factuur, async (factuurNummer) => {
+    await this.verwerkFactuur(factuur, async ({ invoiceNumber }) => {
       if (!bericht.FACTUUR_GUID) throw new Error('Contributiefactuur heeft geen FACTUUR_GUID');
-      await this.facturenService.saveFactuurNummer(bericht.FACTUUR_GUID, factuurNummer);
+      await this.facturenService.saveFactuurNummer(bericht.FACTUUR_GUID, invoiceNumber);
     });
   }
 
@@ -138,7 +149,10 @@ export class EboekhoudenWorker {
   //  - sjabloon SJABLOON_DDWV, grootboek CODE (EXT_REF van het transactietype), regelcode TRANSACTIE_ID
   //  - referentie "Helios transactie <laagste TRANSACTIE_ID>"; een transactie komt maar op één factuur, dus dat
   //    is uniek per factuur
-  //  - het factuurnummer komt terug in EXT_REF van iedere transactie op de factuur
+  //  - e-Boekhouden mailt de factuur direct naar het lid en verwerkt hem in de boekhouding
+  //  - de factuurdatum is vandaag, niet de vliegdag: een factuur na een opgelost bezwaar kan weken later komen, de
+  //    betaaltermijn begint dan pas als het lid hem krijgt. De vliegdag staat in de tekst van de factuur
+  //  - het factuurnummer komt terug in EXT_REF van iedere transactie op de factuur, de link naar de pdf in BETAAL_URL
   // ---------------------------------------------------------------------------
 
   @OnEvent(MQTT_FACTUUR_DDWV, { async: true })
@@ -153,8 +167,10 @@ export class EboekhoudenWorker {
       lidnr: bericht.LIDNR,
       referentie: ids.length ? `Helios transactie ${Math.min(...ids)}` : '',
       sjabloon: SJABLOON_DDWV,
-      datum: bericht.DATUM,
+      datum: vandaag(),
       tekst: bericht.OMSCHRIJVING,
+      email: this.ddwvEmail(bericht.NAAM, bericht.DATUM),
+      verwerken: true,
       regels: regels.map((regel) => ({
         grootboek: regel.CODE,
         code: regel.TRANSACTIE_ID?.toString() ?? null,
@@ -164,20 +180,33 @@ export class EboekhoudenWorker {
       })),
     };
 
-    await this.verwerkFactuur(factuur, async (factuurNummer) => {
+    await this.verwerkFactuur(factuur, async ({ invoiceNumber, urlPdfFile }) => {
       const guids = regels.map((r) => r.TRANSACTIE_GUID).filter((g): g is string => !!g);
       if (guids.length !== regels.length) throw new Error('Niet alle factuurregels hebben een TRANSACTIE_GUID');
       for (const guid of guids) {
-        await this.facturenService.saveTransactieExtRef(guid, factuurNummer);
+        await this.facturenService.saveTransactieFactuur(guid, invoiceNumber, urlPdfFile);
       }
     });
+  }
+
+  // de e-mail waarmee e-Boekhouden de DDWV factuur naar het lid stuurt
+  private ddwvEmail(naam: string | null | undefined, vliegdag: string): EbInvoiceEmail {
+    const datum = vliegdag.split('-').reverse().join('-');   // dd-MM-yyyy
+    return {
+      fromEmail: DDWV_EMAIL,
+      fromName: DDWV_EMAIL_NAAM,
+      subject: `Factuur DDWV vliegdag ${datum}`,
+      body: `<p>Beste ${escapeHtml(naam || 'lid')},</p>` +
+        `<p>Hierbij ontvang je de factuur voor de DDWV vliegdag van ${datum}.</p>` +
+        '<p>Met vriendelijke groet,</p><p>De DDWV coördinator</p>',
+    };
   }
 
   // gedeelde verwerking van een factuur: aanmaken in e-Boekhouden en het factuurnummer terugzetten in Helios
   // (factuurNummer2Helios, verschilt per soort factuur). Ook bij een al bestaande factuur (duplicaat) wordt het
   // factuurnummer teruggezet, dan wordt een eerder mislukte opslag alsnog gedaan. Een fout geeft een foutmail.
   // Facturen worden één voor één verwerkt (factuurWachtrij)
-  private async verwerkFactuur(factuur: EbFactuur, factuurNummer2Helios: (factuurNummer: string) => Promise<void>): Promise<void> {
+  private async verwerkFactuur(factuur: EbFactuur, factuurNummer2Helios: (invoice: EbInvoice) => Promise<void>): Promise<void> {
     const verwerk = async (): Promise<void> => {
       let invoice: EbInvoice;
       try {
@@ -191,7 +220,7 @@ export class EboekhoudenWorker {
 
       try {
         await this.loginService.zorgVoorSessie();
-        await factuurNummer2Helios(invoice.invoiceNumber);
+        await factuurNummer2Helios(invoice);
       } catch (err) {
         this.logger.error(`Factuurnummer ${invoice.invoiceNumber} van ${factuur.omschrijving} opslaan in Helios mislukt: ${err}`);
         await this.errorMail.sendSyncError(`Factuurnummer ${invoice.invoiceNumber} van ${factuur.omschrijving} opslaan in Helios mislukt`, err);
@@ -203,8 +232,9 @@ export class EboekhoudenWorker {
 
   // maakt de factuur aan in e-Boekhouden en geeft de aangemaakte factuur van e-Boekhouden terug:
   //  - de relatiecode in e-Boekhouden is het LIDNR
-  //  - geen btw, niet per e-mail versturen en niet in de boekhouding plaatsen
-  //  - bestaat de factuur al (zelfde referentie) dan wordt de bestaande teruggegeven
+  //  - geen btw
+  //  - alleen met factuur.email per e-mail versturen, en alleen met factuur.verwerken in de boekhouding verwerken (DDWV)
+  //  - bestaat de factuur al (zelfde referentie) dan wordt de bestaande teruggegeven, en niet nog eens gemaild of verwerkt
   private async factuur2eBoekhouden(factuur: EbFactuur): Promise<EbInvoice> {
     if (!factuur.lidnr) throw new Error('Lid heeft geen LIDNR');
     if (!factuur.regels.length) throw new Error('Factuur heeft geen regels');
@@ -253,6 +283,8 @@ export class EboekhoudenWorker {
       templateId: sjabloon.id,
       reference: factuur.referentie,
       text: factuur.tekst ?? undefined,
+      email: factuur.email,
+      mutation: factuur.verwerken ? { description: factuur.tekst ?? undefined } : undefined,
       items,
     });
 

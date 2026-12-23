@@ -46,6 +46,8 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
         EB_BETAALTERMIJN: Joi.number().integer().min(0).optional(),
         EB_SJABLOON_CONTRIBUTIE: Joi.string().optional(),
         EB_SJABLOON_DDWV: Joi.string().optional(),
+        EB_DDWV_EMAIL: Joi.string().email().optional(),
+        EB_DDWV_EMAIL_NAAM: Joi.string().optional(),
         EB_TEGENREKENING_CONTRIBUTIE: Joi.string().optional(),
         EB_SOURCE: Joi.string().default('helios'),
 

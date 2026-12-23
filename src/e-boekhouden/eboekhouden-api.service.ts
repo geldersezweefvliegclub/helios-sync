@@ -55,7 +55,20 @@ export interface EbInvoiceBody {
   templateId: number;
   reference?: string;
   text?: string;
+  email?: EbInvoiceEmail;       // aanwezig = e-Boekhouden mailt de factuur direct naar de relatie
+  mutation?: EbInvoiceMutation; // aanwezig = de factuur wordt ook in de boekhouding verwerkt
   items: EbInvoiceItem[];
+}
+
+export interface EbInvoiceEmail {
+  fromEmail: string;
+  fromName: string;
+  subject: string;
+  body: string;                 // HTML
+}
+
+export interface EbInvoiceMutation {
+  description?: string;
 }
 
 export interface EbCreatedInvoice {
