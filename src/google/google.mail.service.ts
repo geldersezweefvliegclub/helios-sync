@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { gmail_v1, google } from 'googleapis';
+import { bewaarMail, isProductie, omgevingMelding } from '../common/omgeving';
 import { GoogleServiceAccount, laadGoogleCredentials, maakGoogleAuthClient } from './google.credentials';
 
 /**
@@ -12,6 +13,10 @@ import { GoogleServiceAccount, laadGoogleCredentials, maakGoogleAuthClient } fro
 export class GoogleMailService {
   private readonly logger = new Logger(GoogleMailService.name);
   private readonly credentials: GoogleServiceAccount | undefined = laadGoogleCredentials();
+
+  constructor() {
+    this.logger.log(omgevingMelding());
+  }
 
   /** Gmail client die namens GOOGLE_ADMIN_EMAIL mag versturen */
   private async getGmailApi(): Promise<gmail_v1.Gmail> {
@@ -34,8 +39,8 @@ export class GoogleMailService {
   }
 
   /**
-   * Verstuurt een HTML e-mail. Met VERZENDEN_EMAIL=false wordt alleen gelogd wat er
-   * verstuurd zou worden (handig voor test / ontwikkeling).
+   * Verstuurt een HTML e-mail. Buiten productie (NODE_ENV) wordt de mail opgeslagen als
+   * HTML bestand in MAIL_LOG_DIR.
    */
   async sendHtmlEmail({
     to,
@@ -50,8 +55,8 @@ export class GoogleMailService {
     cc?: string[];
     bcc?: string[];
   }): Promise<void> {
-    if (process.env.VERZENDEN_EMAIL === 'false') {
-      this.logger.log(`Email sending disabled. Would send to: to=${to}, cc=${cc}, bcc=${bcc}`);
+    if (!isProductie()) {
+      this.logger.log(bewaarMail({ from: process.env.GOOGLE_ADMIN_EMAIL, to, cc, bcc, subject, html }));
       return;
     }
 

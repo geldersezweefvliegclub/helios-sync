@@ -4,3 +4,6 @@ dist
 *.json.bak
 google-sa.json
 data/
+
+# niet verstuurde mails (MAIL_LOG_DIR), kunnen gegevens van leden bevatten
+mail-log

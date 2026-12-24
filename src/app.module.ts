@@ -38,7 +38,8 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
 
         // Error notifications
         ICT_EMAIL: Joi.string().email().default('ict@gezc.org'),
-        VERZENDEN_EMAIL: Joi.string().optional().allow(''),
+        NODE_ENV: Joi.string().optional().allow(''),   // alleen production of productie verstuurt e-mail
+        MAIL_LOG_DIR: Joi.string().optional().allow(''),   // niet verstuurde mails als HTML, standaard ./mail-log/
 
         // e-Boekhouden REST API
         EB_BASE_URL: Joi.string().default('https://api.e-boekhouden.nl'),
