@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
-import { Cron } from '@nestjs/schedule';
+import { Cronjob } from '../cron/cronjob';
 import { HeliosMqttEvent, MQTT_LEDEN } from '../mqtt/mqtt.events';
 import { ELIMINEER, VERWIJDERD } from '../mqtt/mqtt.types';
 import { LidRecord } from '../helios/helios.leden';
@@ -128,7 +128,11 @@ export class FotoboekWorker implements OnApplicationBootstrap {
   // Bulk sync: vangt gemiste MQTT events op, deelt nieuwe albums en maakt het album van het nieuwe jaar aan
   // ---------------------------------------------------------------------------
 
-  @Cron(CRON_EXPRESSION, { timeZone: CRON_TIMEZONE })
+  @Cronjob({
+    naam: 'fotoboek',
+    schema: CRON_EXPRESSION,
+    omschrijving: 'Gebruikers en albums van het fotoboek bijwerken'
+  }, CRON_TIMEZONE)
   async runBulkSync(): Promise<void> {
     if (!this.isGeconfigureerd()) {
       this.logger.verbose('IMMICH_USERNAME / IMMICH_PASSWORD of GOOGLE_DOMAIN niet geconfigureerd, bulk sync overgeslagen');

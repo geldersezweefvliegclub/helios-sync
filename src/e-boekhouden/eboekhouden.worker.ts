@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
-import { Cron } from '@nestjs/schedule';
+import { Cronjob } from '../cron/cronjob';
 import { ContributieFactuurEvent, DdwvFactuurEvent, HeliosMqttEvent, MQTT_FACTUUR_CONTRIBUTIE, MQTT_FACTUUR_DDWV, MQTT_LEDEN } from '../mqtt/mqtt.events';
 import { LidRecord } from '../helios/helios.leden';
 import { LoginService } from '../helios/apiservice/login.service';
@@ -310,7 +310,11 @@ export class EboekhoudenWorker {
     }
   }
 
-  @Cron(CRON_EXPRESSION, { timeZone: CRON_TIMEZONE })
+  @Cronjob({
+    naam: 'eboekhouden',
+    schema: CRON_EXPRESSION,
+    omschrijving: 'Alle leden bijwerken in e-Boekhouden'
+  }, CRON_TIMEZONE)
   async runBulkSync(): Promise<void> {
     if (!this.config.get<string>('EB_ACCESS_TOKEN')) {
       this.logger.warn('EB_ACCESS_TOKEN not set, eBoekhouden bulk sync overgeslagen');

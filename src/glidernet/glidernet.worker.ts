@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
+import { Cronjob } from '../cron/cronjob';
 import { LoginService } from '../helios/apiservice/login.service';
 import { VliegtuigenService } from '../helios/apiservice/vliegtuigen.service';
 import { ErrorMailService } from '../common/error-mail.service';
@@ -21,7 +21,11 @@ export class GlidernetWorker {
     this.logger.log(`${GlidernetWorker.name}: Cron expressie: ${CRON_EXPRESSION} (${CRON_TIMEZONE})`);
   }
 
-  @Cron(CRON_EXPRESSION, { timeZone: CRON_TIMEZONE })
+  @Cronjob({
+    naam: 'glidernet',
+    schema: CRON_EXPRESSION,
+    omschrijving: 'FLARM codes ophalen bij GliderNet'
+  }, CRON_TIMEZONE)
   async runImport(): Promise<void> {
     this.logger.log('Start GliderNet FLARM import');
 

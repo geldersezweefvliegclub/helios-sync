@@ -1,6 +1,6 @@
 import {Injectable, Logger} from '@nestjs/common';
 import {OnEvent} from '@nestjs/event-emitter';
-import {Cron} from '@nestjs/schedule';
+import { Cronjob } from '../cron/cronjob';
 import {HeliosMqttEvent, MQTT_LEDEN} from '../mqtt/mqtt.events';
 import {LidRecord} from '../helios/helios.leden';
 import {ErrorMailService} from '../common/error-mail.service';
@@ -141,7 +141,11 @@ export class GoogleWorker
     * Controleert periodiek alle leden in Helios en brengt hun Google account in de gewenste
     * toestand. Vangt gemiste MQTT events op (bv. tijdens een herstart of storing).
     */
-   @Cron(CRON_EXPRESSION, {timeZone: CRON_TIMEZONE})
+   @Cronjob({
+    naam: 'google',
+    schema: CRON_EXPRESSION,
+    omschrijving: 'Google accounts van alle leden bijwerken'
+  }, CRON_TIMEZONE)
    async runBulkSync(): Promise<void>
    {
       if (!this.accountService.isGeconfigureerd())

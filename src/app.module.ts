@@ -4,6 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
 import * as Joi from 'joi';
 import { GoogleModule } from './google/google.module';
+import { CronModule } from './cron/cron.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { EboekhoudenModule } from './e-boekhouden/eboekhouden.module';
 import { GlidernetModule } from './glidernet/glidernet.module';
@@ -76,6 +77,7 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
       }),
     }),
     GoogleModule,
+    CronModule,                  // cron jobs met de hand starten: cron run <naam>
     MqttModule,
     EboekhoudenModule,
     GlidernetModule,

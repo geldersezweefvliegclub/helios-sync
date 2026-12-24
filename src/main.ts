@@ -7,6 +7,7 @@ import { WinstonModule } from 'nest-winston';
 import * as winston from 'winston';
 import { HeartbeatTransport } from './mqtt/heartbeat.transport';
 import { APPLICATIE } from './mqtt/heartbeat.bericht';
+import { metCronLog } from './cron/cron.log';
 import { SeqTransport } from '@datalust/winston-seq';
 
 const createLogger = () => WinstonModule.createLogger({
@@ -41,7 +42,7 @@ const createLogger = () => WinstonModule.createLogger({
 
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(AppModule, {
-    logger: createLogger(),
+    logger: metCronLog(createLogger()),   // meldingen van "cron run" ook naar de opdrachtregel
   });
   const logger = new Logger('Application');
 
