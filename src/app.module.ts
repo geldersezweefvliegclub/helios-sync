@@ -26,7 +26,7 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
         // Helios API
         HELIOS_URL: Joi.string().uri().required(),
         HELIOS_USERNAME: Joi.string().required(),
-        HELIOS_PASSWORD: Joi.string().required(),
+        HELIOS_SLEUTEL_PATH: Joi.string().required(),
 
         // Google Gmail
         GOOGLE_CREDENTIALS_PATH: Joi.string().required(),

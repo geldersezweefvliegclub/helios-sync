@@ -7,3 +7,6 @@ data/
 
 # niet verstuurde mails (MAIL_LOG_DIR), kunnen gegevens van leden bevatten
 mail-log
+
+# privésleutel van de koppeling (HELIOS_SLEUTEL_PATH), nooit in git of in het image
+**/*.pem
