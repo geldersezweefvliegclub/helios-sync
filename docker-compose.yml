@@ -8,5 +8,8 @@ services:
     volumes:
       # Runtime secrets: Google service account
       - ./data/google-sa.json:/data/google-sa.json:ro
+      # privésleutel voor Helios.js; het bestand moet bestaan voordat de container start
+      - ./data/helios-sleutel.pem:/data/helios-sleutel.pem:ro
     environment:
+      HELIOS_SLEUTEL_PATH: /data/helios-sleutel.pem
       GOOGLE_CREDENTIALS_PATH: /data/google-sa.json
