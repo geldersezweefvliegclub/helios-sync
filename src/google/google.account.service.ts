@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { admin_directory_v1, google } from 'googleapis';
+import { admin_directory_v1, google, licensing_v1 } from 'googleapis';
 import { randomBytes } from 'node:crypto';
 import { GoogleServiceAccount, laadGoogleCredentials, maakGoogleAuthClient } from './google.credentials';
 
@@ -12,6 +12,7 @@ export interface GoogleAccountGegevens {
   achternaam: string;
   herstelEmail?: string;       // privé e-mailadres van het lid
   herstelTelefoon?: string;    // mobiel nummer van het lid in E.164 notatie, bv. +31612345678
+  orgUnit?: string;            // organisatie-eenheid (OU), bv. /DDWV; leeg = GOOGLE_ORG_UNIT
   externId?: string;           // database ID van het lid in Helios, opgeslagen als externalId (type 'organization')
 }
 
@@ -41,19 +42,26 @@ export function externId(account: GoogleAccount): string | undefined {
  * Vereist dat het service account domain-wide delegation heeft voor de scope
  * https://www.googleapis.com/auth/admin.directory.user en
  * https://www.googleapis.com/auth/admin.directory.group, en dat GOOGLE_DIRECTORY_ADMIN
- * (default: GOOGLE_ADMIN_EMAIL) een Workspace beheerder is.
+ * (default: GOOGLE_ADMIN_EMAIL) een Workspace beheerder is. Voor de licenties (GOOGLE_LICENTIE_SKU) is ook de scope
+ * https://www.googleapis.com/auth/apps.licensing nodig.
  */
 @Injectable()
 export class GoogleAccountService {
   private readonly logger = new Logger(GoogleAccountService.name);
   private readonly credentials: GoogleServiceAccount | undefined = laadGoogleCredentials();
   private directory?: admin_directory_v1.Admin;
+  private licensing?: licensing_v1.Licensing;
 
   constructor(private readonly configService: ConfigService) {}
 
   /** Account beheer staat alleen aan als GOOGLE_DOMAIN geconfigureerd is */
   isGeconfigureerd(): boolean {
     return !!this.configService.get<string>('GOOGLE_DOMAIN');
+  }
+
+  /** Organisatie-eenheid voor accounts zonder eigen OU: GOOGLE_ORG_UNIT (default '/') */
+  standaardOrgUnit(): string {
+    return this.configService.get<string>('GOOGLE_ORG_UNIT') || '/';
   }
 
   /** Volledig e-mailadres (primaryEmail) voor een gebruikersnaam */
@@ -77,7 +85,7 @@ export class GoogleAccountService {
   }
 
   /**
-   * Maakt een nieuw account aan in GOOGLE_ORG_UNIT (default '/'). De API eist een wachtwoord;
+   * Maakt een nieuw account aan in de OU uit de gegevens, anders in GOOGLE_ORG_UNIT. De API eist een wachtwoord;
    * het account krijgt een willekeurig wachtwoord dat het lid niet gebruikt.
    */
   async maakGoogleAccount(gegevens: GoogleAccountGegevens): Promise<GoogleAccount> {
@@ -88,7 +96,7 @@ export class GoogleAccountService {
       name: { givenName: gegevens.voornaam, familyName: gegevens.achternaam },
       password: randomBytes(18).toString('base64'),
       changePasswordAtNextLogin: true,
-      orgUnitPath: this.configService.get<string>('GOOGLE_ORG_UNIT') || '/',
+      orgUnitPath: gegevens.orgUnit || this.standaardOrgUnit(),
       recoveryEmail: gegevens.herstelEmail || undefined,
       recoveryPhone: gegevens.herstelTelefoon || undefined,
       externalIds: externalIds(gegevens.externId),
@@ -118,6 +126,9 @@ export class GoogleAccountService {
     }
     if (gegevens.herstelTelefoon !== undefined) {
       requestBody.recoveryPhone = gegevens.herstelTelefoon;
+    }
+    if (gegevens.orgUnit !== undefined) {
+      requestBody.orgUnitPath = gegevens.orgUnit;
     }
     if (gegevens.externId !== undefined) {
       // een nieuw extern ID betekent een ander lid: de avatar marker vervalt, de foto wordt opnieuw bepaald
@@ -283,6 +294,60 @@ export class GoogleAccountService {
       }
       throw err;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Licenties
+  // ---------------------------------------------------------------------------
+
+  /** Licenties worden alleen beheerd als GOOGLE_LICENTIE_SKU gezet is, anders blijven ze zoals ze zijn */
+  beheertLicenties(): boolean {
+    return !!this.configService.get<string>('GOOGLE_LICENTIE_SKU');
+  }
+
+  /** Heeft het account de licentie uit GOOGLE_LICENTIE_SKU? */
+  async heeftLicentie(gebruikersnaam: string): Promise<boolean> {
+    try {
+      await this.getLicensingApi().licenseAssignments.get({ ...this.licentie(), userId: this.emailAdres(gebruikersnaam) });
+      return true;
+    } catch (err: any) {
+      if ((err?.code ?? err?.response?.status) === 404) return false;
+      throw err;
+    }
+  }
+
+  /** Kent de licentie toe. Had het account hem al, dan gebeurt er niets. */
+  async geefLicentie(gebruikersnaam: string): Promise<void> {
+    const userId = this.emailAdres(gebruikersnaam);
+    this.logger.log(`Licentie toekennen aan ${userId}`);
+    await this.getLicensingApi().licenseAssignments.insert({ ...this.licentie(), requestBody: { userId } });
+  }
+
+  /** Trekt de licentie in. Het account blijft bestaan, dus het lid kan blijven inloggen op Helios. */
+  async trekLicentieIn(gebruikersnaam: string): Promise<void> {
+    const userId = this.emailAdres(gebruikersnaam);
+    this.logger.log(`Licentie intrekken van ${userId}`);
+    await this.getLicensingApi().licenseAssignments.delete({ ...this.licentie(), userId });
+  }
+
+  private licentie(): { productId: string; skuId: string } {
+    return {
+      productId: this.configService.get<string>('GOOGLE_LICENTIE_PRODUCT') || 'Google-Apps',
+      skuId: this.configService.getOrThrow<string>('GOOGLE_LICENTIE_SKU'),
+    };
+  }
+
+  /** Licensing API client. Eigen client, zodat de accounts blijven werken als de scope voor licenties ontbreekt */
+  private getLicensingApi(): licensing_v1.Licensing {
+    if (!this.licensing) {
+      const authClient = maakGoogleAuthClient(
+        this.credentials,
+        ['https://www.googleapis.com/auth/apps.licensing'],
+        this.configService.get<string>('GOOGLE_DIRECTORY_ADMIN') || this.configService.get<string>('GOOGLE_ADMIN_EMAIL'),
+      );
+      this.licensing = google.licensing({ version: 'v1', auth: authClient });
+    }
+    return this.licensing;
   }
 
   /** Directory API client, lazy aangemaakt zodat de app ook zonder credentials kan starten */

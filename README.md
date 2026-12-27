@@ -9,7 +9,7 @@ De volledige beschrijving staat in de [handleiding van Helios.js, 10.1](https://
 
 | Onderdeel | Richting | Wanneer |
 |---|---|---|
-| Google Workspace: accounts, groepen en profielfoto van clubleden | Helios → Google | Bij iedere wijziging van een lid, en iedere nacht |
+| Google Workspace: accounts (leden, donateurs, DDWV'ers en starttoren), groepen, licenties en profielfoto | Helios → Google | Bij iedere wijziging van een lid, en iedere nacht |
 | Leden in e-Boekhouden | Helios → e-Boekhouden | Bij iedere wijziging van een lid, en iedere nacht |
 | Facturen (contributie en DDWV), met het factuurnummer terug naar Helios | Helios → e-Boekhouden → Helios | Bij ieder factuurbericht op MQTT |
 | Fotoboek (Immich): gebruikers en gedeelde albums | Helios → Immich | Bij iedere wijziging van een lid, en iedere nacht |
@@ -170,7 +170,8 @@ Een compleet voorbeeld met de database, Helios.js en alle koppelingen staat in d
 
 ## Projectstructuur
 
-- `src/google`: Google Workspace accounts, groepen en foutmails.
+- `src/google`: Google Workspace accounts, groepen, licenties en foutmails. Licenties alleen als `GOOGLE_LICENTIE_SKU` gezet is
+  (scope `apps.licensing`, zie `.env.example`). DDWV vliegers komen in de organisatie-eenheid `/DDWV`, die moet al bestaan.
 - `src/e-boekhouden`: leden en facturen in e-Boekhouden.
 - `src/fotoboek`: gebruikers en albums in Immich.
 - `src/glidernet`: Flarm codes ophalen.

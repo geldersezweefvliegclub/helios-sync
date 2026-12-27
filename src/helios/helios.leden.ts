@@ -8,6 +8,7 @@ export interface LidRecord {
   INLOGNAAM: string;
   EMAIL?: string;
   GMAIL?: string;       // gebruikersnaam van het Google Workspace account (deel vóór de @)
+  GOOGLE_LICENTIE?: boolean;   // krijgt het Google account een Workspace licentie; ontbreekt bij een oude Helios.js
   LIDTYPE_ID: number;
   STATUSTYPE_ID?: number;
   VERWIJDERD: boolean;
@@ -32,7 +33,4 @@ export interface LidRecord {
   RAPPORTEUR: boolean;
   GASTENVLIEGER: boolean;
   TECHNICUS: boolean;
-
-  // wachtwoord in klare taal.
-  INGEVOERD_WACHTWOORD?: string;
 }

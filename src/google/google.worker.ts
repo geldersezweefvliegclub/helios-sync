@@ -5,7 +5,7 @@ import {HeliosMqttEvent, MQTT_LEDEN} from '../mqtt/mqtt.events';
 import {LidRecord} from '../helios/helios.leden';
 import {ErrorMailService} from '../common/error-mail.service';
 import {avatarMarker, externId, GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
-import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP} from './google.lidtypes';
+import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP, GOOGLE_LIDTYPE_ORG_UNIT, heeftGoogleLidtype} from './google.lidtypes';
 import {HeliosLidTypes} from '../helios/helios.types';
 import {TOEVOEGEN, AANPASSEN, VERWIJDERD, HERSTEL, ELIMINEER} from '../mqtt/mqtt.types';
 import {LoginService} from '../helios/apiservice/login.service';
@@ -19,6 +19,9 @@ const CRON_TIMEZONE   = process.env.TZ || 'Europe/Amsterdam';
 // Beschermt tegen een lege of onvolledige ledenlijst uit Helios die anders alle accounts zou wissen.
 const MAX_WEES_ACCOUNTS = Number(process.env.GOOGLE_MAX_WEES_ACCOUNTS ?? 10);
 
+// Zo vaak kijken of Google een nieuw account automatisch een licentie gegeven heeft, zie syncLicentie
+const LICENTIE_POGINGEN = 6;
+
 /**
  * Houdt Google Workspace accounts in sync met de ledenadministratie in Helios.
  *
@@ -26,6 +29,8 @@ const MAX_WEES_ACCOUNTS = Number(process.env.GOOGLE_MAX_WEES_ACCOUNTS ?? 10);
  *  - leden met recht op een account, ook echt een account hebben,
  *  - naam en herstel e-mailadres overeenkomen met Helios,
  *  - het account in de juiste beheerde groep zit,
+ *  - het account van een DDWV vlieger in de organisatie-eenheid (OU) DDWV staat,
+ *  - het account een Workspace licentie heeft als GOOGLE_LICENTIE aan staat, en anders niet,
  *  - de profielfoto overeenkomt met de avatar (AVATAR) in Helios,
  *  - het account verwijderd wordt zodra het lid zijn lidmaatschap heeft beëindigd.
  *
@@ -35,6 +40,7 @@ const MAX_WEES_ACCOUNTS = Number(process.env.GOOGLE_MAX_WEES_ACCOUNTS ?? 10);
 export class GoogleWorker
 {
    private readonly logger = new Logger(GoogleWorker.name);
+   private readonly licentieWachttijd: number = 5000;   // ms tussen de pogingen
 
    /**
     * Wachtrij per lid: lid.ID → Promise van de laatst ingeplande sync voor dat lid.
@@ -181,6 +187,7 @@ export class GoogleWorker
 
       let ok = 0;
       let mislukt = 0;
+      const licentieFouten: string[] = [];
 
       for (const lid of teSyncen)
       {
@@ -189,7 +196,8 @@ export class GoogleWorker
          {
             try
             {
-               await this.syncLid(AANPASSEN, lid, null);
+               const licentieFout = await this.syncLid(AANPASSEN, lid, null);
+               if (licentieFout) licentieFouten.push(licentieFout);
                ok++;
             }
             catch (err)
@@ -203,7 +211,11 @@ export class GoogleWorker
          await new Promise((resolve) => setTimeout(resolve, 1000));
       }
 
-      this.logger.log(`Google bulk sync gereed: ${ok} ok, ${mislukt} mislukt`);
+      this.logger.log(`Google bulk sync gereed: ${ok} ok, ${mislukt} mislukt, ${licentieFouten.length} licenties niet bijgewerkt`);
+      if (licentieFouten.length > 0)
+      {
+         await this.errorMailService.sendSyncError(`Google bulk sync: ${licentieFouten.length} licenties niet bijgewerkt`, licentieFouten.join('\n'));
+      }
 
       // Alleen opruimen als alle leden goed gesynchroniseerd zijn; anders is het beeld mogelijk onvolledig
       if (mislukt > 0)
@@ -258,7 +270,7 @@ export class GoogleWorker
       for (const lid of actief)
       {
          const naam = this.gebruikersnaam(lid);
-         if (naam && !lid.VERWIJDERD && GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes])
+         if (naam && !lid.VERWIJDERD && heeftGoogleLidtype(lid.LIDTYPE_ID))
          {
             gewenst.add(this.accountService.emailAdres(naam));
          }
@@ -326,7 +338,7 @@ export class GoogleWorker
    /**
     * Verwijdert accounts met een extern ID (Helios database ID) waarvan het lid niet meer als
     * actief lid in Helios bestaat (verwijderd, of definitief uit de database gehaald), of waarvan
-    * het lid een lidtype zonder recht op een account heeft (bv. donateur).
+    * het lid een lidtype zonder recht op een account heeft (bv. cursist).
     *
     * Draait na de bulk sync, zodat het externe ID van alle accounts van actieve leden al klopt
     * (bv. als een GMAIL van een verwijderd lid opnieuw is uitgegeven aan een ander lid).
@@ -343,14 +355,14 @@ export class GoogleWorker
       }
 
       // Een account hoort weg als het lid niet meer actief is, of als het lid wel actief is maar een
-      // lidtype heeft zonder recht op een account (bv. donateur). Dat laatste kan syncLid niet zien
+      // lidtype heeft zonder recht op een account (bv. cursist). Dat laatste kan syncLid niet zien
       // als het lid geen GMAIL heeft: het account is dan alleen via het extern ID aan het lid gekoppeld.
       const actiefPerId = new Map(actief.filter((l) => !l.VERWIJDERD).map((l) => [String(l.ID), l]));
       const accounts = await this.accountService.getAccountsMetExternId();
       const teVerwijderen = accounts.filter((a) =>
       {
          const lid = actiefPerId.get(externId(a)!);
-         return !lid || !GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes];
+         return !lid || !heeftGoogleLidtype(lid.LIDTYPE_ID);
       });
 
       this.logger.log(`Accounts van verwijderde leden of leden zonder recht: ${teVerwijderen.length} gevonden (${accounts.length} accounts met extern ID)`);
@@ -401,7 +413,8 @@ export class GoogleWorker
    {
       try
       {
-         await this.syncLid(type, lid, voor);
+         const licentieFout = await this.syncLid(type, lid, voor);
+         if (licentieFout) await this.errorMailService.sendSyncError('Google licentie niet bijgewerkt', licentieFout);
       }
       catch (err)
       {
@@ -421,8 +434,9 @@ export class GoogleWorker
     * @param type  soort MQTT event (toevoegen / aanpassen / verwijderen)
     * @param lid   nieuwe toestand van het lid (bij verwijderen de laatst bekende toestand)
     * @param voor  oude toestand van het lid, null bij een nieuw lid
+    * @returns     een melding als alleen de licentie niet bijgewerkt kon worden, zie syncLicentie
     */
-   private async syncLid(type: HeliosMqttEvent['type'], lid: LidRecord, voor: LidRecord | null): Promise<void>
+   private async syncLid(type: HeliosMqttEvent['type'], lid: LidRecord, voor: LidRecord | null): Promise<string | undefined>
    {
       // Gebruikersnamen genormaliseerd, zodat hoofdletters / spaties geen valse wijziging opleveren
       const oudeNaam = this.gebruikersnaam(voor);
@@ -431,14 +445,13 @@ export class GoogleWorker
       if (!nieuweNaam && !oudeNaam)
       {
          this.logger.verbose(`Lid ${lid.NAAM} (${lid.ID}) heeft geen Google account informatie, overslaan`);
-         return;
+         return undefined;
       }
 
       // Een lid heeft recht op een account als het niet verwijderd is, een gebruikersnaam heeft
-      // en een lidtype dat aan een groep gekoppeld is
-      const groep = GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes];
+      // en een lidtype dat een account krijgt
       const verwijderEvent = type === VERWIJDERD || type === ELIMINEER;
-      const heeftRechtOpGoogleAccount = !verwijderEvent && !lid.VERWIJDERD && !!nieuweNaam && !!groep;
+      const heeftRechtOpGoogleAccount = !verwijderEvent && !lid.VERWIJDERD && !!nieuweNaam && heeftGoogleLidtype(lid.LIDTYPE_ID);
 
       // Zoek het bestaande account. Bij een gewijzigde GMAIL staat het account nog onder de oude naam;
       // 'gebruikersnaam' is de naam waaronder het account nu in Google bekend is.
@@ -457,11 +470,11 @@ export class GoogleWorker
          if (!account)
          {
             this.logger.debug(`Lid ${lid.NAAM} heeft geen recht op een Google account en heeft er geen, overslaan`);
-            return;
+            return undefined;
          }
          this.logger.log(`Lid ${lid.NAAM} (LIDTYPE_ID=${lid.LIDTYPE_ID}, VERWIJDERD=${lid.VERWIJDERD}) heeft geen recht meer op Google account`);
          await this.accountService.verwijderGoogleAccount(gebruikersnaam);
-         return;
+         return undefined;
       }
 
       // Wel recht → account aanmaken, of alleen de afwijkende velden bijwerken
@@ -488,8 +501,57 @@ export class GoogleWorker
 
       // Na een eventuele hernoeming staat het account onder de nieuwe naam.
       // Bij een nieuw account hoeven de huidige groepen niet opgevraagd te worden.
-      await this.syncGroepen(nieuweNaam!, groep!, nieuwAccount);
+      await this.syncGroepen(nieuweNaam!, GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes] ?? null, nieuwAccount);
       await this.syncFoto(nieuweNaam!, account, lid);
+      return this.syncLicentie(nieuweNaam!, account, lid, nieuwAccount);
+   }
+
+   /**
+    * Geeft het account een Workspace licentie, of trekt die in, volgens GOOGLE_LICENTIE van het lid.
+    *
+    * Er verandert niets als GOOGLE_LICENTIE_SKU leeg is, als Helios het veld niet meestuurt (oude versie: dan zou ieder
+    * lid zijn licentie verliezen) en bij een Workspace beheerder wordt een licentie nooit ingetrokken.
+    *
+    * Zonder licentie kan het lid nog gewoon inloggen. Een fout laat de sync van het account daarom niet mislukken; de
+    * melding gaat terug naar de aanroeper, die er één mail van maakt (en niet één per lid bij een ontbrekende scope).
+    */
+   private async syncLicentie(gebruikersnaam: string, account: GoogleAccount, lid: LidRecord, nieuwAccount: boolean): Promise<string | undefined>
+   {
+      if (!this.accountService.beheertLicenties() || typeof lid.GOOGLE_LICENTIE !== 'boolean') return undefined;
+
+      try
+      {
+         let heeft = await this.accountService.heeftLicentie(gebruikersnaam);
+
+         // Google kent een nieuw account de licentie automatisch toe, maar pas even na het aanmaken. Moet het lid geen
+         // licentie hebben, dan daarop wachten. Komt hij later nog, dan trekt de nachtelijke bulk sync hem in.
+         for (let poging = 1; nieuwAccount && !lid.GOOGLE_LICENTIE && !heeft && poging <= LICENTIE_POGINGEN; poging++)
+         {
+            await new Promise((resolve) => setTimeout(resolve, this.licentieWachttijd));
+            heeft = await this.accountService.heeftLicentie(gebruikersnaam);
+         }
+
+         if (lid.GOOGLE_LICENTIE && !heeft)
+         {
+            await this.accountService.geefLicentie(gebruikersnaam);
+         }
+         else if (!lid.GOOGLE_LICENTIE && heeft)
+         {
+            if (account.isAdmin || account.isDelegatedAdmin)
+            {
+               this.logger.warn(`Account van ${lid.NAAM} is Workspace beheerder, licentie niet ingetrokken`);
+               return undefined;
+            }
+            await this.accountService.trekLicentieIn(gebruikersnaam);
+         }
+         return undefined;
+      }
+      catch (err)
+      {
+         const melding = `Licentie van ${lid.NAAM} (${lid.ID}) niet bijgewerkt: ${err}`;
+         this.logger.error(melding);
+         return melding;
+      }
    }
 
    /**
@@ -531,18 +593,18 @@ export class GoogleWorker
    }
 
    /**
-    * Zorgt dat het account in precies één van de beheerde groepen (lid / donateur) zit.
+    * Zorgt dat het account in precies één van de beheerde groepen (lid / donateur) zit, of in geen (groep = null).
     * Groepen die niet door helios-sync beheerd worden blijven ongemoeid.
     */
-   private async syncGroepen(gebruikersnaam: string, groep: string, nieuwAccount: boolean): Promise<void>
+   private async syncGroepen(gebruikersnaam: string, groep: string | null, nieuwAccount: boolean): Promise<void>
    {
-      const gewenst = this.accountService.groepAdres(groep);
+      const gewenst = groep ? this.accountService.groepAdres(groep) : null;
       const beheerd = GOOGLE_BEHEERDE_GROEPEN.map((g) => this.accountService.groepAdres(g));
       const huidig = nieuwAccount ? [] : await this.accountService.getGroepen(gebruikersnaam);
 
       // Eerst toevoegen aan de juiste groep, daarna uit de andere beheerde groepen halen,
       // zodat het account nooit (tijdelijk) in geen enkele groep zit
-      if (!huidig.includes(gewenst))
+      if (gewenst && !huidig.includes(gewenst))
       {
          await this.accountService.voegToeAanGroep(gebruikersnaam, gewenst);
       }
@@ -567,6 +629,7 @@ export class GoogleWorker
          achternaam: achternaam || lid.NAAM,     // Google vereist een niet-lege achternaam
          herstelEmail: lid.EMAIL?.trim() || undefined,
          herstelTelefoon: this.telefoonNaarE164(lid),
+         orgUnit: GOOGLE_LIDTYPE_ORG_UNIT[lid.LIDTYPE_ID as HeliosLidTypes],
          externId: String(lid.ID),
       };
    }
@@ -635,12 +698,32 @@ export class GoogleWorker
       {
          wijzigingen.externId = gewenst.externId;
       }
+      const orgUnit = this.nieuweOrgUnit(account, gewenst.orgUnit);
+      if (orgUnit)
+      {
+         wijzigingen.orgUnit = orgUnit;
+      }
       // Een lid met recht op een account hoort niet geblokkeerd te zijn
       if (account.suspended)
       {
          wijzigingen.geblokkeerd = false;
       }
       return wijzigingen;
+   }
+
+   /**
+    * De OU waar het account naartoe moet, of undefined als het goed staat. Zonder eigen OU voor het lidtype gaat een
+    * account alleen uit de OU van een ander lidtype (DDWV vlieger wordt lid); een OU die een beheerder zelf gekozen heeft
+    * blijft staan.
+    */
+   private nieuweOrgUnit(account: GoogleAccount, gewenst: string | undefined): string | undefined
+   {
+      const gelijk = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const huidig = account.orgUnitPath || '/';
+      const inEigenOrgUnit = Object.values(GOOGLE_LIDTYPE_ORG_UNIT).some((ou) => gelijk(ou, huidig));
+
+      const doel = gewenst ?? (inEigenOrgUnit ? this.accountService.standaardOrgUnit() : huidig);
+      return gelijk(doel, huidig) ? undefined : doel;
    }
 }
 

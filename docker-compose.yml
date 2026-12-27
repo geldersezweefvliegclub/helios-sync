@@ -13,3 +13,5 @@ services:
     environment:
       HELIOS_SLEUTEL_PATH: /data/helios-sleutel.pem
       GOOGLE_CREDENTIALS_PATH: /data/google-sa.json
+      # SKU van de Workspace licentie voor leden met GOOGLE_LICENTIE, bijv. 1010020027 = Business Starter. Niet gezet = licenties niet beheren
+      #GOOGLE_LICENTIE_SKU: "1010020027"

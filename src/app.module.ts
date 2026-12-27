@@ -36,6 +36,8 @@ import { FotoboekModule } from './fotoboek/fotoboek.module';
         GOOGLE_DOMAIN: Joi.string().optional().allow(''),
         GOOGLE_DIRECTORY_ADMIN: Joi.string().email().optional().allow(''),
         GOOGLE_ORG_UNIT: Joi.string().optional().allow(''),
+        GOOGLE_LICENTIE_SKU: Joi.string().optional().allow(''),       // leeg = licenties niet beheren
+        GOOGLE_LICENTIE_PRODUCT: Joi.string().optional().allow(''),   // standaard Google-Apps
 
         // Error notifications
         ICT_EMAIL: Joi.string().email().default('ict@gezc.org'),
