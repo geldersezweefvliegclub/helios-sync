@@ -26,11 +26,19 @@ export const GOOGLE_LIDTYPE_GROEP: Partial<Record<HeliosLidTypes, string | null>
 };
 
 /**
- * LidTypes met een eigen organisatie-eenheid (OU) in Google Workspace. Alle andere accounts komen in GOOGLE_ORG_UNIT.
+ * De organisatie-eenheid (OU) in Google Workspace per lidtype: leden en donateurs in /Leden, DDWV vliegers in /DDWV.
+ * Andere accounts (starttoren) komen in GOOGLE_ORG_UNIT. Een OU daaronder, bv. /Leden/Bestuur, is ook goed.
  * De OU moet al bestaan, helios-sync maakt hem niet aan. Het e-mailadres verandert er niet door.
  */
 export const GOOGLE_LIDTYPE_ORG_UNIT: Partial<Record<HeliosLidTypes, string>> = {
-  [HeliosLidTypes.DDWV_VLIEGER]: '/DDWV',
+  [HeliosLidTypes.STUDENTENLID]:  '/Leden',
+  [HeliosLidTypes.ERELID]:        '/Leden',
+  [HeliosLidTypes.LID]:           '/Leden',
+  [HeliosLidTypes.JEUGDLID]:      '/Leden',
+  [HeliosLidTypes.PRIVATE_OWNER]: '/Leden',
+  [HeliosLidTypes.VETERAAN]:      '/Leden',
+  [HeliosLidTypes.DONATEUR]:      '/Leden',
+  [HeliosLidTypes.DDWV_VLIEGER]:  '/DDWV',
 };
 
 /** Krijgt een lid met dit lidtype een Google account? */

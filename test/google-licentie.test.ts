@@ -14,7 +14,7 @@ async function sync(lid: Record<string, unknown>, o: Opties = {}) {
   const doe = (naam: string) => async (...args: unknown[]) => { acties.push([naam, ...args.slice(0, 2).filter((a) => typeof a === 'string')].join(' ')); };
   const volledig = { ID: 1, NAAM: 'Jan Jansen', VOORNAAM: 'Jan', ACHTERNAAM: 'Jansen', INLOGNAAM: 'jan', GMAIL: 'jan', VERWIJDERD: false, ...lid };
   const account = { primaryEmail: 'jan@club.nl', name: { givenName: 'Jan', familyName: 'Jansen' }, isAdmin: o.admin ?? false,
-    orgUnitPath: o.ou ?? (lid.LIDTYPE_ID === 625 ? '/DDWV' : '/'), externalIds: [{ type: 'organization', value: '1' }] };
+    orgUnitPath: o.ou ?? (lid.LIDTYPE_ID === 625 ? '/DDWV' : '/Leden'), externalIds: [{ type: 'organization', value: '1' }] };
   const orgUnits: unknown[] = [];
   const accounts = {
     isGeconfigureerd: () => true,
@@ -54,14 +54,26 @@ test('nieuwe DDWV vlieger en starttoren: account zonder groep en zonder licentie
   assert.deepEqual((await sync({ LIDTYPE_ID: 614, GOOGLE_LICENTIE: false }, { bestaat: false })).acties, ['maak']);
 });
 
-test('OU: alleen DDWV vliegers in /DDWV, ook een bestaand account', async () => {
-  assert.deepEqual((await sync({ LIDTYPE_ID: 625 }, { bestaat: false })).orgUnits, ['/DDWV']);
-  for (const type of [602, 606, 614]) assert.deepEqual((await sync({ LIDTYPE_ID: type }, { bestaat: false })).orgUnits, [undefined], String(type));
+test('OU: leden en donateurs in /Leden, DDWV vliegers in /DDWV, ook een bestaand account', async () => {
+  const ou = async (type: number, o: Opties) => (await sync({ LIDTYPE_ID: type }, o)).orgUnits;
 
-  assert.deepEqual((await sync({ LIDTYPE_ID: 625 }, { ou: '/' })).orgUnits, ['/DDWV']);
-  assert.deepEqual((await sync({ LIDTYPE_ID: 625 }, { ou: '/ddwv' })).orgUnits, []);
-  assert.deepEqual((await sync({ LIDTYPE_ID: 602 }, { ou: '/DDWV' })).orgUnits, ['/']);        // DDWV vlieger wordt lid
-  assert.deepEqual((await sync({ LIDTYPE_ID: 602 }, { ou: '/Bestuur' })).orgUnits, []);       // eigen keuze van de beheerder
+  for (const type of [600, 601, 602, 603, 604, 605, 606]) {
+    assert.deepEqual(await ou(type, { bestaat: false }), ['/Leden'], String(type));
+    assert.deepEqual(await ou(type, { ou: '/' }), ['/Leden'], String(type));
+  }
+  assert.deepEqual(await ou(625, { bestaat: false }), ['/DDWV']);
+  assert.deepEqual(await ou(625, { ou: '/' }), ['/DDWV']);
+  assert.deepEqual(await ou(614, { bestaat: false }), [undefined]);     // starttoren: GOOGLE_ORG_UNIT
+
+  assert.deepEqual(await ou(625, { ou: '/ddwv' }), []);
+  assert.deepEqual(await ou(602, { ou: '/leden' }), []);
+  assert.deepEqual(await ou(602, { ou: '/Leden/Bestuur' }), []);        // OU onder Leden is ook goed
+  assert.deepEqual(await ou(602, { ou: '/LedenOud' }), ['/Leden']);
+  assert.deepEqual(await ou(602, { ou: '/Bestuur' }), ['/Leden']);
+  assert.deepEqual(await ou(602, { ou: '/DDWV' }), ['/Leden']);         // DDWV vlieger wordt lid
+  assert.deepEqual(await ou(625, { ou: '/Leden' }), ['/DDWV']);         // lid wordt DDWV vlieger
+  assert.deepEqual(await ou(614, { ou: '/Leden' }), ['/']);             // lid wordt starttoren
+  assert.deepEqual(await ou(614, { ou: '/Bestuur' }), []);              // eigen keuze van de beheerder
 });
 
 test('donateur: groep donateurs, licentie volgt GOOGLE_LICENTIE', async () => {

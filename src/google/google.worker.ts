@@ -29,7 +29,7 @@ const LICENTIE_POGINGEN = 6;
  *  - leden met recht op een account, ook echt een account hebben,
  *  - naam en herstel e-mailadres overeenkomen met Helios,
  *  - het account in de juiste beheerde groep zit,
- *  - het account van een DDWV vlieger in de organisatie-eenheid (OU) DDWV staat,
+ *  - het account in de organisatie-eenheid (OU) van het lidtype staat: Leden (ook donateurs) of DDWV,
  *  - het account een Workspace licentie heeft als GOOGLE_LICENTIE aan staat, en anders niet,
  *  - de profielfoto overeenkomt met de avatar (AVATAR) in Helios,
  *  - het account verwijderd wordt zodra het lid zijn lidmaatschap heeft beëindigd.
@@ -712,18 +712,20 @@ export class GoogleWorker
    }
 
    /**
-    * De OU waar het account naartoe moet, of undefined als het goed staat. Zonder eigen OU voor het lidtype gaat een
-    * account alleen uit de OU van een ander lidtype (DDWV vlieger wordt lid); een OU die een beheerder zelf gekozen heeft
-    * blijft staan.
+    * De OU waar het account naartoe moet, of undefined als het goed staat. Een OU onder de gewenste OU, bv.
+    * /Leden/Bestuur, is ook goed. Zonder eigen OU voor het lidtype (starttoren) gaat een account alleen uit de OU van
+    * een ander lidtype; een OU die een beheerder zelf gekozen heeft blijft dan staan.
     */
    private nieuweOrgUnit(account: GoogleAccount, gewenst: string | undefined): string | undefined
    {
-      const gelijk = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-      const huidig = account.orgUnitPath || '/';
-      const inEigenOrgUnit = Object.values(GOOGLE_LIDTYPE_ORG_UNIT).some((ou) => gelijk(ou, huidig));
+      const huidig = (account.orgUnitPath || '/').toLowerCase();
+      const staatIn = (ou: string) => huidig === ou.toLowerCase() || huidig.startsWith(`${ou.toLowerCase()}/`);
 
-      const doel = gewenst ?? (inEigenOrgUnit ? this.accountService.standaardOrgUnit() : huidig);
-      return gelijk(doel, huidig) ? undefined : doel;
+      if (gewenst) return staatIn(gewenst) ? undefined : gewenst;
+
+      const inAndereOrgUnit = Object.values(GOOGLE_LIDTYPE_ORG_UNIT).some(staatIn);
+      const standaard = this.accountService.standaardOrgUnit();
+      return inAndereOrgUnit && !staatIn(standaard) ? standaard : undefined;
    }
 }
 
