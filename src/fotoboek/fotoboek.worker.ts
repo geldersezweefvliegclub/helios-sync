@@ -111,7 +111,9 @@ export class FotoboekWorker implements OnApplicationBootstrap {
     const lid = (event.resultaat ?? event.voor) as unknown as LidRecord | null;
     const voor = event.voor as unknown as LidRecord | null;
     if (!lid) return;
-    if (!this.email(lid) && !this.email(voor)) return;   // geen GMAIL, nu niet en vroeger niet
+    // nu niet en vroeger niet in het fotoboek (bv. een DDWV vlieger): niets te doen, ook niet als het fotoboek
+    // onbereikbaar is. Een gemiste wijziging van lidtype wordt opgevangen door de bulk sync
+    if (!this.hoortInFotoboek(lid) && !this.hoortInFotoboek(voor)) return;
 
     const verwijderEvent = event.type === VERWIJDERD || event.type === ELIMINEER;
     await this.inWachtrij(async () => {
@@ -461,7 +463,12 @@ export class FotoboekWorker implements OnApplicationBootstrap {
   }
 
   private heeftRecht(lid: LidRecord): boolean {
-    return !lid.VERWIJDERD && !!this.email(lid) && FOTOBOEK_LIDTYPES.has(lid.LIDTYPE_ID);
+    return !lid.VERWIJDERD && this.hoortInFotoboek(lid);
+  }
+
+  // GMAIL en een lidtype van het fotoboek; ook waar voor een verwijderd lid, dat kan nog een gebruiker hebben
+  private hoortInFotoboek(lid: LidRecord | null): boolean {
+    return !!lid && !!this.email(lid) && FOTOBOEK_LIDTYPES.has(lid.LIDTYPE_ID);
   }
 
   private zoek(gebruikers: ImmichGebruiker[], email: string): ImmichGebruiker | null {
