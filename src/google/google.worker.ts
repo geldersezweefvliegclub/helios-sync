@@ -5,8 +5,8 @@ import {HeliosMqttEvent, MQTT_LEDEN} from '../mqtt/mqtt.events';
 import {LidRecord} from '../helios/helios.leden';
 import {ErrorMailService} from '../common/error-mail.service';
 import {avatarMarker, externId, GoogleAccount, GoogleAccountGegevens, GoogleAccountService} from './google.account.service';
-import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP, GOOGLE_LIDTYPE_ORG_UNIT, heeftGoogleLidtype} from './google.lidtypes';
-import {HeliosLidTypes} from '../helios/helios.types';
+import {GOOGLE_BEHEERDE_GROEPEN, GOOGLE_LIDTYPE_GROEP, GOOGLE_LIDTYPE_ORG_UNIT, GOOGLE_ROL_GROEPEN, heeftGoogleLidtype} from './google.lidtypes';
+import {HeliosLidTypes, Rol} from '../helios/helios.types';
 import {TOEVOEGEN, AANPASSEN, VERWIJDERD, HERSTEL, ELIMINEER} from '../mqtt/mqtt.types';
 import {LoginService} from '../helios/apiservice/login.service';
 import {LedenService} from '../helios/apiservice/leden.service';
@@ -28,7 +28,8 @@ const LICENTIE_POGINGEN = 6;
  * Luistert naar MQTT events op de leden tabel en zorgt per lid dat:
  *  - leden met recht op een account, ook echt een account hebben,
  *  - naam en herstel e-mailadres overeenkomen met Helios,
- *  - het account in de juiste beheerde groep zit,
+ *  - het account in de groep van het lidtype zit (leden / donateurs),
+ *  - het account in de groepen van zijn rollen zit (bv. Instructeurs), en niet in die van andere rollen,
  *  - het account in de organisatie-eenheid (OU) van het lidtype staat: Leden (ook donateurs) of DDWV,
  *  - het account een Workspace licentie heeft als GOOGLE_LICENTIE aan staat, en anders niet,
  *  - de profielfoto overeenkomt met de avatar (AVATAR) in Helios,
@@ -187,7 +188,7 @@ export class GoogleWorker
 
       let ok = 0;
       let mislukt = 0;
-      const licentieFouten: string[] = [];
+      const meldingen = new Set<string>();      // Set: een ontbrekende groep maar één keer melden
 
       for (const lid of teSyncen)
       {
@@ -196,8 +197,7 @@ export class GoogleWorker
          {
             try
             {
-               const licentieFout = await this.syncLid(AANPASSEN, lid, null);
-               if (licentieFout) licentieFouten.push(licentieFout);
+               for (const melding of await this.syncLid(AANPASSEN, lid, null)) meldingen.add(melding);
                ok++;
             }
             catch (err)
@@ -211,10 +211,10 @@ export class GoogleWorker
          await new Promise((resolve) => setTimeout(resolve, 1000));
       }
 
-      this.logger.log(`Google bulk sync gereed: ${ok} ok, ${mislukt} mislukt, ${licentieFouten.length} licenties niet bijgewerkt`);
-      if (licentieFouten.length > 0)
+      this.logger.log(`Google bulk sync gereed: ${ok} ok, ${mislukt} mislukt, ${meldingen.size} meldingen over groepen of licenties`);
+      if (meldingen.size > 0)
       {
-         await this.errorMailService.sendSyncError(`Google bulk sync: ${licentieFouten.length} licenties niet bijgewerkt`, licentieFouten.join('\n'));
+         await this.errorMailService.sendSyncError(`Google bulk sync: ${meldingen.size} meldingen over groepen of licenties`, [...meldingen].join('\n'));
       }
 
       // Alleen opruimen als alle leden goed gesynchroniseerd zijn; anders is het beeld mogelijk onvolledig
@@ -413,8 +413,8 @@ export class GoogleWorker
    {
       try
       {
-         const licentieFout = await this.syncLid(type, lid, voor);
-         if (licentieFout) await this.errorMailService.sendSyncError('Google licentie niet bijgewerkt', licentieFout);
+         const meldingen = await this.syncLid(type, lid, voor);
+         if (meldingen.length > 0) await this.errorMailService.sendSyncError('Google groepen of licentie niet bijgewerkt', meldingen.join('\n'));
       }
       catch (err)
       {
@@ -434,9 +434,10 @@ export class GoogleWorker
     * @param type  soort MQTT event (toevoegen / aanpassen / verwijderen)
     * @param lid   nieuwe toestand van het lid (bij verwijderen de laatst bekende toestand)
     * @param voor  oude toestand van het lid, null bij een nieuw lid
-    * @returns     een melding als alleen de licentie niet bijgewerkt kon worden, zie syncLicentie
+    * @returns     meldingen als alleen groepen van rollen of de licentie niet bijgewerkt konden worden, zie
+    *              syncRolGroepen en syncLicentie
     */
-   private async syncLid(type: HeliosMqttEvent['type'], lid: LidRecord, voor: LidRecord | null): Promise<string | undefined>
+   private async syncLid(type: HeliosMqttEvent['type'], lid: LidRecord, voor: LidRecord | null): Promise<string[]>
    {
       // Gebruikersnamen genormaliseerd, zodat hoofdletters / spaties geen valse wijziging opleveren
       const oudeNaam = this.gebruikersnaam(voor);
@@ -445,7 +446,7 @@ export class GoogleWorker
       if (!nieuweNaam && !oudeNaam)
       {
          this.logger.verbose(`Lid ${lid.NAAM} (${lid.ID}) heeft geen Google account informatie, overslaan`);
-         return undefined;
+         return [];
       }
 
       // Een lid heeft recht op een account als het niet verwijderd is, een gebruikersnaam heeft
@@ -470,11 +471,11 @@ export class GoogleWorker
          if (!account)
          {
             this.logger.debug(`Lid ${lid.NAAM} heeft geen recht op een Google account en heeft er geen, overslaan`);
-            return undefined;
+            return [];
          }
          this.logger.log(`Lid ${lid.NAAM} (LIDTYPE_ID=${lid.LIDTYPE_ID}, VERWIJDERD=${lid.VERWIJDERD}) heeft geen recht meer op Google account`);
          await this.accountService.verwijderGoogleAccount(gebruikersnaam);
-         return undefined;
+         return [];
       }
 
       // Wel recht → account aanmaken, of alleen de afwijkende velden bijwerken
@@ -501,9 +502,12 @@ export class GoogleWorker
 
       // Na een eventuele hernoeming staat het account onder de nieuwe naam.
       // Bij een nieuw account hoeven de huidige groepen niet opgevraagd te worden.
-      await this.syncGroepen(nieuweNaam!, GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes] ?? null, nieuwAccount);
+      const huidigeGroepen = nieuwAccount ? [] : await this.accountService.getGroepen(nieuweNaam!);
+      await this.syncLidtypeGroep(nieuweNaam!, lid, huidigeGroepen);
+      const meldingen = await this.syncRolGroepen(nieuweNaam!, lid, huidigeGroepen);
       await this.syncFoto(nieuweNaam!, account, lid);
-      return this.syncLicentie(nieuweNaam!, account, lid, nieuwAccount);
+      const licentieFout = await this.syncLicentie(nieuweNaam!, account, lid, nieuwAccount);
+      return licentieFout ? [...meldingen, licentieFout] : meldingen;
    }
 
    /**
@@ -593,29 +597,74 @@ export class GoogleWorker
    }
 
    /**
-    * Zorgt dat het account in precies één van de beheerde groepen (lid / donateur) zit, of in geen (groep = null).
-    * Groepen die niet door helios-sync beheerd worden blijven ongemoeid.
+    * Koppelt het account aan groepen: toevoegen aan de gewenste groepen, en verwijderen uit de beheerde groepen die niet
+    * gewenst zijn. Andere groepen blijven ongemoeid.
+    *
+    * @param gewenst  adressen van de groepen waar het account in hoort
+    * @param beheerd  adressen van de groepen waar het account uit verwijderd mag worden
+    * @param huidig   adressen van de groepen waar het account nu in zit
     */
-   private async syncGroepen(gebruikersnaam: string, groep: string | null, nieuwAccount: boolean): Promise<void>
+   private async koppelGroepen(gebruikersnaam: string, gewenst: string[], beheerd: string[], huidig: string[]): Promise<void>
    {
-      const gewenst = groep ? this.accountService.groepAdres(groep) : null;
-      const beheerd = GOOGLE_BEHEERDE_GROEPEN.map((g) => this.accountService.groepAdres(g));
-      const huidig = nieuwAccount ? [] : await this.accountService.getGroepen(gebruikersnaam);
-
-      // Eerst toevoegen aan de juiste groep, daarna uit de andere beheerde groepen halen,
-      // zodat het account nooit (tijdelijk) in geen enkele groep zit
-      if (gewenst && !huidig.includes(gewenst))
+      // Eerst toevoegen, daarna verwijderen, zodat het account nooit (tijdelijk) in geen enkele groep zit
+      for (const groep of gewenst.filter((g) => !huidig.includes(g)))
       {
-         await this.accountService.voegToeAanGroep(gebruikersnaam, gewenst);
+         await this.accountService.voegToeAanGroep(gebruikersnaam, groep);
       }
 
-      for (const g of huidig)
+      for (const groep of huidig.filter((g) => beheerd.includes(g) && !gewenst.includes(g)))
       {
-         if (beheerd.includes(g) && g !== gewenst)
+         await this.accountService.verwijderUitGroep(gebruikersnaam, groep);
+      }
+   }
+
+   /** Zorgt dat het account in de groep van het lidtype zit (leden / donateurs), of in geen van beide */
+   private async syncLidtypeGroep(gebruikersnaam: string, lid: LidRecord, huidig: string[]): Promise<void>
+   {
+      const groep = GOOGLE_LIDTYPE_GROEP[lid.LIDTYPE_ID as HeliosLidTypes];
+      const beheerd = GOOGLE_BEHEERDE_GROEPEN.map((g) => this.accountService.groepAdres(g));
+      await this.koppelGroepen(gebruikersnaam, groep ? [this.accountService.groepAdres(groep)] : [], beheerd, huidig);
+   }
+
+   /**
+    * Zorgt dat het account in de groepen van zijn rollen zit (GOOGLE_ROL_GROEPEN), en niet in die van andere rollen.
+    *
+    * Er verandert niets als Helios ROLLEN_ID niet meestuurt (oude versie: dan zou ieder lid uit de groepen gaan).
+    * Een fout, zoals een groep die niet bestaat, houdt de andere groepen en de rest van de sync niet tegen.
+    *
+    * @returns  meldingen van groepen die niet bijgewerkt konden worden
+    */
+   private async syncRolGroepen(gebruikersnaam: string, lid: LidRecord, huidig: string[]): Promise<string[]>
+   {
+      if (lid.ROLLEN_ID === undefined) return [];
+
+      const rollen = (lid.ROLLEN_ID ?? '').split(',').filter(Boolean).map(Number);
+      const meldingen: string[] = [];
+
+      for (const { rol, groep } of GOOGLE_ROL_GROEPEN)
+      {
+         const heeftRol = rollen.includes(rol);
+         try
          {
-            await this.accountService.verwijderUitGroep(gebruikersnaam, g);
+            const adres = await this.accountService.zoekGroepAdres(groep);
+            if (adres)
+            {
+               await this.koppelGroepen(gebruikersnaam, heeftRol ? [adres] : [], [adres], huidig);
+            }
+            else if (heeftRol)
+            {
+               // zonder naam van het lid, zodat de bulk sync dit maar één keer meldt
+               meldingen.push(`Google groep "${groep}" bestaat niet, leden met de rol ${Rol[rol]} zijn niet toegevoegd`);
+            }
+         }
+         catch (err)
+         {
+            meldingen.push(`Groep "${groep}" van ${lid.NAAM} (${lid.ID}) niet bijgewerkt: ${err}`);
          }
       }
+
+      for (const melding of meldingen) this.logger.error(melding);
+      return meldingen;
    }
 
    /** Vertaalt een Helios lid naar de gewenste gegevens van het Google account */

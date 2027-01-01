@@ -16,6 +16,9 @@ export interface GoogleAccountGegevens {
   externId?: string;           // database ID van het lid in Helios, opgeslagen als externalId (type 'organization')
 }
 
+// zo lang wordt de lijst met Google groepen bewaard, zie zoekGroepAdres
+const GROEPEN_CACHE_MS = 60 * 60 * 1000;
+
 /** Zet een extern ID om naar de externalIds van een Google account */
 function externalIds(externId: string | undefined): admin_directory_v1.Schema$UserExternalId[] {
   return externId ? [{ type: 'organization', value: externId }] : [];
@@ -51,6 +54,8 @@ export class GoogleAccountService {
   private readonly credentials: GoogleServiceAccount | undefined = laadGoogleCredentials();
   private directory?: admin_directory_v1.Admin;
   private licensing?: licensing_v1.Licensing;
+  private groepenCache: { naam: string; email: string }[] = [];   // zie zoekGroepAdres
+  private groepenOpgehaald = 0;
 
   constructor(private readonly configService: ConfigService) {}
 
@@ -214,6 +219,43 @@ export class GoogleAccountService {
   /** Volledig e-mailadres van een groep, bv. 'leden' → 'leden@<GOOGLE_DOMAIN>' */
   groepAdres(groep: string): string {
     return groep.includes('@') ? groep.toLowerCase() : this.emailAdres(groep);
+  }
+
+  /**
+   * E-mailadres van de groep met deze naam (hoofdletters maken niet uit), of null als die niet bestaat.
+   * De lijst met groepen wordt een uur bewaard; een onbekende naam wordt altijd opnieuw opgezocht.
+   */
+  async zoekGroepAdres(naam: string): Promise<string | null> {
+    const zoek = () => this.groepenCache.filter((g) => g.naam === naam.trim().toLowerCase());
+
+    let gevonden = zoek();
+    if (gevonden.length === 0 || Date.now() - this.groepenOpgehaald > GROEPEN_CACHE_MS) {
+      this.groepenCache = await this.getAlleGroepen();
+      this.groepenOpgehaald = Date.now();
+      gevonden = zoek();
+    }
+
+    if (gevonden.length > 1) {
+      throw new Error(`Meerdere Google groepen met de naam "${naam}": ${gevonden.map((g) => g.email).join(', ')}`);
+    }
+    return gevonden[0]?.email ?? null;
+  }
+
+  /** Alle groepen in GOOGLE_DOMAIN, naam en e-mailadres in kleine letters */
+  private async getAlleGroepen(): Promise<{ naam: string; email: string }[]> {
+    const groepen: { naam: string; email: string }[] = [];
+    const domain = this.emailAdres('x').split('@')[1];
+    let pageToken: string | undefined;
+
+    do {
+      const res = await this.getDirectoryApi().groups.list({ domain, pageToken, maxResults: 200 });
+      for (const g of res.data.groups ?? []) {
+        if (g.email && g.name) groepen.push({ naam: g.name.trim().toLowerCase(), email: g.email.toLowerCase() });
+      }
+      pageToken = res.data.nextPageToken ?? undefined;
+    } while (pageToken);
+
+    return groepen;
   }
 
   /** E-mailadressen van alle groepen waar het account direct lid van is */

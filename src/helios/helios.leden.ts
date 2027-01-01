@@ -18,6 +18,8 @@ export interface LidRecord {
   NOODNUMMER?: string;
   AVATAR?: string;
 
+  ROLLEN_ID?: string | null;   // rollen van het lid, comma-separated Rol; ontbreekt bij een oude Helios
+
   // Welke rol heeft het lid?
   BEHEERDER: boolean;
   LIERIST: boolean;

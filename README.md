@@ -172,7 +172,9 @@ Een compleet voorbeeld met de database, Helios.js en alle koppelingen staat in d
 
 - `src/google`: Google Workspace accounts, groepen, licenties en foutmails. Licenties alleen als `GOOGLE_LICENTIE_SKU` gezet is
   (scope `apps.licensing`, zie `.env.example`). Leden en donateurs komen in de organisatie-eenheid
-  `/Leden`, DDWV vliegers in `/DDWV`; die moeten al bestaan.
+  `/Leden`, DDWV vliegers in `/DDWV`; die moeten al bestaan. Instructeurs, lieristen, lieristen in opleiding en startleiders
+  komen op basis van hun rol in de Google groepen `Instructeurs`, `Lieristen`, `Lieristen in opleiding` en `Startleiders`
+  (de naam van de groep, niet het adres), en gaan eruit als de rol vervalt. Ook die groepen moeten al bestaan.
 - `src/e-boekhouden`: leden en facturen in e-Boekhouden.
 - `src/fotoboek`: gebruikers en albums in Immich.
 - `src/glidernet`: Flarm codes ophalen.

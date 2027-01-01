@@ -1,6 +1,9 @@
-import { HeliosLidTypes } from '../helios/helios.types';
+import { HeliosLidTypes, Rol } from '../helios/helios.types';
 
-/** Google groepen die door helios-sync beheerd worden (deel vóór de @, domein = GOOGLE_DOMAIN) */
+/**
+ * Google groepen per lidtype (deel vóór de @, domein = GOOGLE_DOMAIN). Een account in een van deze groepen dat bij geen
+ * enkel lid hoort, wordt door de bulk sync VERWIJDERD. Zet hier dus geen groepen voor rollen bij, zie GOOGLE_ROL_GROEPEN.
+ */
 export const GOOGLE_GROEP_LID      = 'leden';
 
 export const GOOGLE_GROEP_DONATEUR = 'donateurs';
@@ -40,6 +43,17 @@ export const GOOGLE_LIDTYPE_ORG_UNIT: Partial<Record<HeliosLidTypes, string>> = 
   [HeliosLidTypes.DONATEUR]:      '/Leden',
   [HeliosLidTypes.DDWV_VLIEGER]:  '/DDWV',
 };
+
+/**
+ * Google groepen per rol (ROLLEN_ID): een lid met de rol komt in de groep, zonder de rol gaat het eruit.
+ * Dit is de naam van de groep in Google Workspace, niet het e-mailadres. De groep moet al bestaan.
+ */
+export const GOOGLE_ROL_GROEPEN: { rol: Rol; groep: string }[] = [
+  { rol: Rol.Instructeur, groep: 'Instructeurs' },
+  { rol: Rol.Lierist,     groep: 'Lieristen' },
+  { rol: Rol.LIO,         groep: 'Lieristen in opleiding' },
+  { rol: Rol.Startleider, groep: 'Startleiders' },
+];
 
 /** Krijgt een lid met dit lidtype een Google account? */
 export function heeftGoogleLidtype(lidtypeId: number): boolean {

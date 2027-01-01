@@ -1,10 +1,14 @@
-// Test van de Google accounts per lidtype en de licentie (GOOGLE_LICENTIE), met een nep GoogleAccountService
+// Test van de Google accounts per lidtype, de groepen per rol (ROLLEN_ID) en de licentie (GOOGLE_LICENTIE), met een nep GoogleAccountService
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { GoogleWorker } from '../src/google/google.worker';
 import { heeftGoogleLidtype } from '../src/google/google.lidtypes';
+import { Rol } from '../src/helios/helios.types';
 
-interface Opties { bestaat?: boolean; licentie?: boolean; licentieNa?: number; admin?: boolean; beheert?: boolean; fout?: string; groepen?: string[]; ou?: string }
+/** ROLLEN_ID zoals Helios het meestuurt: comma-separated */
+const rollen = (...r: Rol[]) => r.join(',');
+
+interface Opties { bestaat?: boolean; licentie?: boolean; licentieNa?: number; admin?: boolean; beheert?: boolean; fout?: string; groepen?: string[]; ou?: string; geenGroep?: string }
 
 /** Verwerkt één MQTT event en geeft terug wat er in Google gewijzigd is */
 async function sync(lid: Record<string, unknown>, o: Opties = {}) {
@@ -25,6 +29,7 @@ async function sync(lid: Record<string, unknown>, o: Opties = {}) {
     maakGoogleAccount: async (g: { orgUnit?: string }) => { acties.push('maak'); orgUnits.push(g.orgUnit); return account; },
     wijzigGoogleAccount: async (_: string, w: { orgUnit?: string }) => { acties.push('wijzig'); orgUnits.push(w.orgUnit); return account; },
     verwijderGoogleAccount: doe('verwijder'),
+    zoekGroepAdres: async (naam: string) => (naam === o.geenGroep ? null : `${naam.toLowerCase().replace(/ /g, '-')}@club.nl`),
     getGroepen: async () => o.groepen ?? [],
     voegToeAanGroep: doe('groep+'),
     verwijderUitGroep: doe('groep-'),
@@ -102,7 +107,7 @@ test('licentie blijft staan: geen SKU, veld ontbreekt (oude Helios.js) of Worksp
 test('fout bij de licentie: account is wel gemaakt, één mail', async () => {
   const { acties, mails } = await sync({ LIDTYPE_ID: 602, GOOGLE_LICENTIE: true }, { bestaat: false, fout: 'scope ontbreekt' });
   assert.deepEqual(acties, ['maak', 'groep+ jan leden@club.nl']);
-  assert.deepEqual(mails, ['Google licentie niet bijgewerkt']);
+  assert.deepEqual(mails, ['Google groepen of licentie niet bijgewerkt']);
 });
 
 test('nieuwe donateur zonder licentie: wacht op de automatische licentie van Google en trekt die in', async () => {
@@ -114,4 +119,28 @@ test('alleen bij een nieuw account zonder licentie wachten, en niet eindeloos', 
   assert.equal((await sync({ LIDTYPE_ID: 606, GOOGLE_LICENTIE: false }, { bestaat: false })).gevraagd, 7);
   assert.equal((await sync({ LIDTYPE_ID: 606, GOOGLE_LICENTIE: false })).gevraagd, 1);
   assert.equal((await sync({ LIDTYPE_ID: 602, GOOGLE_LICENTIE: true }, { bestaat: false })).gevraagd, 1);
+});
+
+test('rollen: toevoegen aan de groep van iedere rol', async () => {
+  const { acties } = await sync({ LIDTYPE_ID: 602, ROLLEN_ID: rollen(Rol.Beheerder, Rol.Instructeur, Rol.Lierist, Rol.LIO, Rol.Startleider) }, { groepen: ['leden@club.nl'] });
+  assert.deepEqual(acties, ['groep+ jan instructeurs@club.nl', 'groep+ jan lieristen@club.nl',
+    'groep+ jan lieristen-in-opleiding@club.nl', 'groep+ jan startleiders@club.nl']);
+});
+
+test('rollen: rol vervallen, uit de groep; andere groepen en het lidtype blijven staan', async () => {
+  const groepen = ['leden@club.nl', 'instructeurs@club.nl', 'lieristen@club.nl', 'overig@club.nl'];
+  assert.deepEqual((await sync({ LIDTYPE_ID: 602, ROLLEN_ID: rollen(Rol.Lierist) }, { groepen })).acties, ['groep- jan instructeurs@club.nl']);
+  assert.deepEqual((await sync({ LIDTYPE_ID: 602, ROLLEN_ID: null }, { groepen })).acties, ['groep- jan instructeurs@club.nl', 'groep- jan lieristen@club.nl']);
+});
+
+test('rollen: niets wijzigen als ROLLEN_ID ontbreekt (oude Helios)', async () => {
+  assert.deepEqual((await sync({ LIDTYPE_ID: 602 }, { groepen: ['leden@club.nl', 'instructeurs@club.nl'] })).acties, []);
+});
+
+test('rollen: groep bestaat niet, één mail en de andere groepen en licentie gaan door', async () => {
+  const o = { groepen: ['leden@club.nl'], geenGroep: 'Instructeurs' };
+  const { acties, mails } = await sync({ LIDTYPE_ID: 602, ROLLEN_ID: rollen(Rol.Instructeur, Rol.Startleider), GOOGLE_LICENTIE: true }, o);
+  assert.deepEqual(acties, ['groep+ jan startleiders@club.nl', 'licentie+ jan']);
+  assert.deepEqual(mails, ['Google groepen of licentie niet bijgewerkt']);
+  assert.deepEqual((await sync({ LIDTYPE_ID: 602, ROLLEN_ID: null }, o)).mails, []);
 });
